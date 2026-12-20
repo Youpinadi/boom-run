@@ -2422,6 +2422,7 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
   const presetSel = document.getElementById('preset');
   window.addEventListener('keydown', (e) => {
     if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
+    if (e.ctrlKey || e.metaKey) return;   // Ctrl+letter = menu shortcuts (handled below)
     ensureAudio();
     const k = e.key.toLowerCase();
     if (k === 'h') { panel.classList.toggle('hidden'); return; }
@@ -2483,17 +2484,17 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
     settings.shake = on;
     shakeBtn.querySelector('.cap').textContent = on ? 'Shake' : 'No shake';
     shakeBtn.classList.toggle('off', !on);
-    shakeBtn.title = 'Screen shake on explosions (K)';
+    shakeBtn.title = 'Screen shake on explosions (Ctrl+K)';
     try { localStorage.setItem('boomrun.shake', on ? '1' : '0'); } catch (e) { /* storage blocked */ }
   }
   setShake(settings.shake);
   shakeBtn.addEventListener('click', (e) => { e.stopPropagation(); setShake(!settings.shake); });
-  window.addEventListener('keydown', (e) => { if (e.key.toLowerCase() === 'k' && !e.repeat && !(e.target instanceof HTMLInputElement)) setShake(!settings.shake); });
+  window.addEventListener('keydown', (e) => { if (e.key.toLowerCase() === 'k' && !e.ctrlKey && !e.metaKey && !e.repeat && !(e.target instanceof HTMLInputElement)) setShake(!settings.shake); });
   const bqBtn = document.getElementById('boomQBtn');
   function setBoomQuality(q) {
     settings.boomQ = q;
     bqBtn.querySelector('.cap').textContent = BOOMQ[q].label;
-    bqBtn.title = 'Explosion quality (G)';
+    bqBtn.title = 'Explosion quality (Ctrl+G)';
     try { localStorage.setItem('boomrun.boomQ', q); } catch (e) { /* storage blocked */ }
   }
   setBoomQuality(settings.boomQ);
@@ -2502,14 +2503,14 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
     createSim(); createTargets();
   };
   bqBtn.addEventListener('click', (e) => { e.stopPropagation(); cycleBoomQ(); });
-  window.addEventListener('keydown', (e) => { if (e.key.toLowerCase() === 'g' && !e.repeat && !(e.target instanceof HTMLInputElement)) cycleBoomQ(); });
+  window.addEventListener('keydown', (e) => { if (e.key.toLowerCase() === 'g' && !e.ctrlKey && !e.metaKey && !e.repeat && !(e.target instanceof HTMLInputElement)) cycleBoomQ(); });
   const bpChk = document.getElementById('boomParticles');
   const bpBtn = document.getElementById('particlesBtn');
   function setBoomParticles(on) {
     settings.boomParticles = on;
     bpChk.checked = on;
     bpBtn.classList.toggle('off', !on);
-    bpBtn.title = on ? 'Explosion particles: on (P)' : 'Explosion particles: off (P)';
+    bpBtn.title = on ? 'Explosion particles: on (Ctrl+P)' : 'Explosion particles: off (Ctrl+P)';
     bpBtn.querySelector('.cap').textContent = on ? 'Particles' : 'No particles';
     try { localStorage.setItem('boomrun.boomParticles', on ? '1' : '0'); } catch (e) { /* storage blocked */ }
   }
@@ -2536,17 +2537,41 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
   // New terrain: reload with a fresh seed (the seed is in the URL, so a world can be shared or revisited)
   const newWorld = () => { const u = new URL(location.href); u.searchParams.set('seed', String(1 + Math.floor(Math.random() * 999999))); location.href = u.toString(); };
   document.getElementById('newWorldBtn').addEventListener('click', (e) => { e.stopPropagation(); newWorld(); });
-  window.addEventListener('keydown', (e) => { if ((e.key === 'n' || e.key === 'N') && !e.repeat && !(e.target instanceof HTMLInputElement)) newWorld(); });
+  window.addEventListener('keydown', (e) => { if ((e.key === 'n' || e.key === 'N') && !e.ctrlKey && !e.metaKey && !e.repeat && !(e.target instanceof HTMLInputElement)) newWorld(); });
   // Night mode: rebuilds the sky and lighting, so it reloads the page (same terrain)
   const nightBtn = document.getElementById('nightBtn');
   setIcon(nightBtn.querySelector('.ic'), window.SKY.night ? 'moon' : 'sun');
   nightBtn.querySelector('.cap').textContent = window.SKY.night ? 'Night' : 'Day';
+  let switchingNight = false;
   const toggleNight = () => {
-    try { localStorage.setItem('boomrun.night', window.SKY.night ? '0' : '1'); } catch (e) { /* storage blocked */ }
-    const u = new URL(location.href); u.searchParams.delete('night'); u.searchParams.set('seed', String(window.TERRAIN.seed)); location.href = u.toString();
+    if (switchingNight) return;
+    switchingNight = true;
+    try { localStorage.setItem('boomrun.night', window.SKY.night ? '0' : '1'); sessionStorage.setItem('boomrun.fadeIn', '1'); } catch (e) { /* storage blocked */ }
+    // fade to black first, then reload in the other mode (the new page fades back in once it renders)
+    const ov = document.getElementById('fadeOverlay');
+    ov.classList.remove('instant', 'slow'); ov.classList.add('on');
+    setTimeout(() => {
+      const u = new URL(location.href); u.searchParams.delete('night'); u.searchParams.set('seed', String(window.TERRAIN.seed)); location.href = u.toString();
+    }, 650);
   };
   nightBtn.addEventListener('click', (e) => { e.stopPropagation(); toggleNight(); });
-  window.addEventListener('keydown', (e) => { if ((e.key === 'l' || e.key === 'L') && !e.repeat && !(e.target instanceof HTMLInputElement)) toggleNight(); });
+  window.addEventListener('keydown', (e) => { if ((e.key === 'l' || e.key === 'L') && !e.ctrlKey && !e.metaKey && !e.repeat && !(e.target instanceof HTMLInputElement)) toggleNight(); });
+  // Ctrl + letter: every option in the settings menu
+  const ctrlKeys = {
+    m: () => setSound(!settings.sound),
+    n: () => newWorld(),
+    p: () => setBoomParticles(!settings.boomParticles),
+    k: () => setShake(!settings.shake),
+    g: () => cycleBoomQ(),
+    l: () => toggleNight(),
+  };
+  window.addEventListener('keydown', (e) => {
+    if (!e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
+    const f = ctrlKeys[e.key.toLowerCase()];
+    if (!f) return;
+    e.preventDefault(); e.stopPropagation();
+    f();
+  }, true);
   // Cog: fans the settings out / folds them away
   const fan = document.getElementById('fan'), cog = document.getElementById('cogBtn');
   const setFan = (open) => { fan.classList.toggle('open', open); cog.setAttribute('aria-expanded', String(open)); };
@@ -2568,7 +2593,15 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
   let last = performance.now();
   let fpsAcc = 0, fpsFrames = 0;
 
+  let fadeFrames = 0;
   function frame(now) {
+    // after a day/night switch: fade the new scene in once a few frames have rendered
+    if (fadeFrames >= 0 && ++fadeFrames > 15) {
+      fadeFrames = -1;
+      const ov = document.getElementById('fadeOverlay');
+      try { sessionStorage.removeItem('boomrun.fadeIn'); } catch (e) { /* storage blocked */ }
+      if (ov && ov.classList.contains('on')) { ov.classList.remove('instant'); ov.classList.add('slow'); requestAnimationFrame(() => ov.classList.remove('on')); }
+    }
     const realDt = Math.min((now - last) / 1000, 1 / 20);
     last = now;
     const dt = realDt * settings.timeScale * (game.timeScale ? game.timeScale() : 1);   // jump-cam slow motion

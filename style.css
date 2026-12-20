@@ -267,3 +267,9 @@ body.touch .dash-keys { display: none; }
 #jumpMeter.rec .jm-len { color: #ffd23f; }
 #jumpMeter.fail .jm-len { color: #ff6b5e; }
 body.touch #jumpMeter { top: 74px; }
+
+/* day/night switch: fade to black, reload, fade back in */
+#fadeOverlay { position: fixed; inset: 0; background: #000; opacity: 0; pointer-events: none; z-index: 9999; transition: opacity 0.6s ease; }
+#fadeOverlay.on { opacity: 1; }
+#fadeOverlay.instant { transition: none; }
+#fadeOverlay.slow { transition: opacity 1.4s ease; }

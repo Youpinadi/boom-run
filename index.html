@@ -15,14 +15,16 @@
 </head>
 <body>
   <canvas id="scene"></canvas>
+  <div id="fadeOverlay"></div>
+  <script>try { if (sessionStorage.getItem('boomrun.fadeIn')) document.getElementById('fadeOverlay').classList.add('on', 'instant'); } catch (e) {}</script>
   <div id="fan">
     <button id="cogBtn" title="Settings" aria-label="Settings" aria-expanded="false"><span class="ic" data-icon="cog"></span></button>
-    <button class="fanBtn" id="muteBtn" style="--i:0" title="Sound on/off (M)" aria-label="Sound"><span class="ic" data-icon="sound"></span><span class="cap">Sound</span></button>
-    <button class="fanBtn" id="newWorldBtn" style="--i:1" title="New terrain (N)" aria-label="New terrain"><span class="ic" data-icon="map"></span><span class="cap">New map</span></button>
+    <button class="fanBtn" id="muteBtn" style="--i:0" title="Sound on/off (Ctrl+M)" aria-label="Sound"><span class="ic" data-icon="sound"></span><span class="cap">Sound</span></button>
+    <button class="fanBtn" id="newWorldBtn" style="--i:1" title="New terrain (Ctrl+N)" aria-label="New terrain"><span class="ic" data-icon="map"></span><span class="cap">New map</span></button>
     <button class="fanBtn" id="particlesBtn" style="--i:2" title="Explosion particles (P)" aria-label="Explosion particles"><span class="ic" data-icon="sparkles"></span><span class="cap">Particles</span></button>
     <button class="fanBtn" id="shakeBtn" style="--i:3" title="Screen shake (K)" aria-label="Screen shake"><span class="ic" data-icon="shake"></span><span class="cap">Shake</span></button>
     <button class="fanBtn" id="boomQBtn" style="--i:4" title="Explosion quality (G)" aria-label="Explosion quality"><span class="ic" data-icon="burst"></span><span class="cap">Medium</span></button>
-    <button class="fanBtn" id="nightBtn" style="--i:5" title="Night mode (L)" aria-label="Night mode"><span class="ic" data-icon="moon"></span><span class="cap">Day</span></button>
+    <button class="fanBtn" id="nightBtn" style="--i:5" title="Night mode (Ctrl+L)" aria-label="Night mode"><span class="ic" data-icon="moon"></span><span class="cap">Day</span></button>
   </div>
   <div id="rotate"><div>↻</div><p>Turn your phone sideways to play</p></div>
   <div id="error" hidden></div>
