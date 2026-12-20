@@ -1085,24 +1085,28 @@ window.createGame = function createGame(api) {
       const pen = api.heightAt(p[0], p[2]) - p[1];
       if (pen <= 0) continue;
       bodyHit = true;
-      if (pl[1] > -0.3) shellHit = true;          // the body itself, not a bottomed-out bump stop
-      lift = Math.max(lift, pen);
       const n = groundNormal(p[0], p[2]);
+      // the floor (low corners, under the nose and tail) touching down on a level landing is the
+      // suspension bottoming out, like the bump stops: no damage, still a clean landing
+      const floorPt = pl[1] < 0.42 * K - COM_Y && dot(up, n) > 0.45;   // up to ~60 deg nose-up/down
+      const shell = pl[1] > -0.3 && !floorPt;
+      if (shell) shellHit = true;                 // the body itself, not a bottomed-out bump stop
+      lift = Math.max(lift, pen);
       const r = sub(p, car.pos);
       const vp = add(car.vel, cross(car.angVel, r));
       const vn = dot(vp, n);
-      if (pl[1] > -0.3) {   // body sliding on the ground: remember it for scrape sound and marks
+      if (shell) {   // body sliding on the ground: remember it for scrape sound and marks
         const ts = len(sub(vp, scale(n, vn)));
         car.scrapeNow = Math.max(car.scrapeNow, ts);
         if (ts > 1.2) (car.bodyTouch || (car.bodyTouch = {}))[hi] = [p[0], p[2], ts];
       }
       // lighter knocks still make a clang (no dent)
-      if (!SIM_AI && -vn > 1.8 && -vn <= 3.5 && pl[1] > -0.3 && (car.dentCooldown || 0) <= 0) { metalCrunch(0.12 + (-vn - 1.8) * 0.08); car.dentCooldown = 0.1; }
+      if (!SIM_AI && -vn > 1.8 && -vn <= 3.5 && shell && (car.dentCooldown || 0) <= 0) { metalCrunch(0.12 + (-vn - 1.8) * 0.08); car.dentCooldown = 0.1; }
       if (vn >= 0) continue;
       const rn = cross(r, n);
       const k = 1 / MASS + dot(n, cross(invI(rn), r));
       const j = -(1 + 0.2) * vn / k;
-      if (!SIM_AI && -vn > 3.5 && pl[1] > -0.3 && (car.dentCooldown || 0) <= 0) {   // body points only, not bump stops (the rival is invincible)
+      if (!SIM_AI && -vn > 3.5 && shell && (car.dentCooldown || 0) <= 0) {   // body points only, not bump stops (the rival is invincible)
         // impact on the body (roof landing, nose-dive, rollover): crumple it and take damage
         const hit = -vn - 3.5;
         addDent(sub(pl, BOX_C), Math.min(0.42, 0.07 + hit * 0.05), 0.6 + Math.min(0.5, hit * 0.06));
@@ -1647,12 +1651,40 @@ window.createGame = function createGame(api) {
     }
   }
 
-  const SP = 46, PAD_GAP = 16, PAD_LEN = 7, PAD_W = 3.4;
+  const SP = 60, PAD_GAP = 16, PAD_LEN = 7, PAD_W = 3.4;
   function chainOf(k) {
     const kc = Math.floor(k / 3);
     if (k < 3 && k > -6) return null;
-    if (hashI(kc, 7001) > 0.4) return null;
+    if (hashI(kc, 7001) > 0.15) return null;
     return { i: k - kc * 3, side: hashI(kc, 7003) < 0.5 ? 1 : -1 };
+  }
+  // ---- Jump kits along the road (mirror of roadKit / kitSlot / kitFrame in the terrain shader)
+  function roadKit(k) {
+    const rk = hashI(k, 6047);
+    let K = { L: 15, W: 6, LW: 10, D: 18, Ld: 30, type: 'kicker' };
+    if (rk >= 0.25 && rk < 0.45) K = { L: 22, W: 7, LW: 12, D: 28, Ld: 40, type: 'big' };
+    if ((rk >= 0.45 && rk < 0.75) || k === 1 || k === -1) K = { L: 15, W: 6.5, LW: 15, D: 20, Ld: 32, type: 'twisted' };
+    if (rk >= 0.75 && Math.abs(k) > 1) K = { L: -1, W: 32, LW: 32, D: 0, Ld: 0, type: 'halfpipe' };
+    if (k === 0) K = { L: 22, W: 7, LW: 12, D: 28, Ld: 40, type: 'big' };
+    K.LT = K.L < 0 ? 72 : K.L;
+    K.KT = K.L < 0 ? 72 : K.L + K.D + K.Ld;
+    return K;
+  }
+  const slotSide = (k) => (((k + Math.trunc(TR.off[0])) & 1) === 0 ? 1 : -1);
+  const isLoopSlotK = (k) => Math.abs(k) > 2 && hashI(k, 6097) < 0.14;
+  function kitSlot(k) {
+    if (chainOf(k) || isLoopSlotK(k)) return false;
+    if (chainOf(k - 1) || chainOf(k + 1)) return false;
+    return hashI(k, 6011) < 0.38 || Math.abs(k) <= 1;
+  }
+  function kitFrame(k, K) {
+    const zc = (k + (hashI(k, 6029) - 0.5) * 0.06) * SP;
+    let tx = roadDX(zc), tz = 1; const tl = Math.hypot(tx, tz); tx /= tl; tz /= tl;
+    const nx = tz, nz = -tx, side = slotSide(k);
+    const fwd = k === 0 || hashI(k, 6043) < 0.75 ? 1 : -1;
+    const off = ROAD_HW + Math.max(K.W, K.LW) * 0.5 + 4 + 2 * hashI(k, 6053);
+    let dx = tx * fwd + nx * side * 0.08, dz = tz * fwd + nz * side * 0.08; const dl = Math.hypot(dx, dz); dx /= dl; dz /= dl;
+    return { ox: roadX(zc) + nx * side * off - dx * K.KT * 0.5, oz: zc + nz * side * off - dz * K.KT * 0.5, dx, dz };
   }
   function padSlot(x, z, k) {
     const ch = chainOf(k);
@@ -1660,34 +1692,18 @@ window.createGame = function createGame(api) {
       if (ch.i !== 0) return null;
       const zc = k * SP;
       let tx = roadDX(zc), tz = 1; const tl = Math.hypot(tx, tz); tx /= tl; tz /= tl;
-      const nx = tz, nz = -tx, LT = 10 + 3.5 + 24, off = ROAD_HW + 3.5 + 5.6;
+      const nx = tz, nz = -tx, LT = 10 + 3.5 + 38, off = ROAD_HW + 3.5 + 5.6;
       const ox = roadX(zc) + nx * ch.side * off - tx * LT * 0.5, oz = zc + nz * ch.side * off - tz * LT * 0.5;
       const cx = ox - tx * (PAD_GAP + PAD_LEN / 2), cz = oz - tz * (PAD_GAP + PAD_LEN / 2);
       const u = ((x - cx) * tx + (z - cz) * tz) / PAD_LEN, v = ((x - cx) * tz - (z - cz) * tx) / PAD_W;
       return Math.abs(u) <= 0.5 && Math.abs(v) <= 0.5 ? [tx, tz] : null;
     }
-    if (Math.abs(k) > 2 && hashI(k, 6097) < 0.3) return null;   // spiral slot
-    if (hashI(k, 6011) > 0.5 && Math.abs(k) > 1) return null;
-    if (k !== 0 && hashI(k, 6071) > 0.5) return null;
-    const rk = hashI(k, 6047);
-    const twisted = rk > 0.48 || k === 1 || k === -1;
-    if (!(k === 0 || twisted || rk < 0.42)) return null;
-    const zc = (k + (hashI(k, 6029) - 0.5) * 0.3) * SP;
-    let tx = roadDX(zc), tz = 1; const tl = Math.hypot(tx, tz); tx /= tl; tz /= tl;
-    const nx = tz, nz = -tx;
-    let side = hashI(k, 6037) < 0.5 ? 1 : -1, fwd = hashI(k, 6043) < 0.62 ? 1 : -1;
-    let L = 9, W = 5;
-    if (rk < 0.42) { L = 11; W = 6; }
-    if (rk < 0.2) { L = 14; W = 6.5; }
-    if (twisted) { L = 12; W = 6.5; }
-    if (k === 0) { L = 14; W = 6.5; fwd = 1; side = 1; }
-    const off = ROAD_HW + W * 0.5 + 5.0 + 2 * hashI(k, 6053);
-    let dx = tx * fwd + nx * side * 0.14, dz = tz * fwd + nz * side * 0.14; const dl = Math.hypot(dx, dz); dx *= fwd / dl; dz *= fwd / dl;
-    const LT = 2 * L + Math.max(1.2, L * 0.12);
-    const ox = roadX(zc) + nx * side * off - dx * LT * 0.5, oz = zc + nz * side * off - dz * LT * 0.5;
-    const cx = ox - dx * (PAD_GAP + PAD_LEN / 2), cz = oz - dz * (PAD_GAP + PAD_LEN / 2);
-    const u = ((x - cx) * dx + (z - cz) * dz) / PAD_LEN, v = ((x - cx) * dz - (z - cz) * dx) / PAD_W;
-    return Math.abs(u) <= 0.5 && Math.abs(v) <= 0.5 ? [dx, dz] : null;
+    if (!kitSlot(k)) return null;
+    if (k !== 0 && hashI(k, 6071) > 0.55) return null;
+    const K = roadKit(k), F = kitFrame(k, K);
+    const cx = F.ox - F.dx * (PAD_GAP + PAD_LEN / 2), cz = F.oz - F.dz * (PAD_GAP + PAD_LEN / 2);
+    const u = ((x - cx) * F.dx + (z - cz) * F.dz) / PAD_LEN, v = ((x - cx) * F.dz - (z - cz) * F.dx) / PAD_W;
+    return Math.abs(u) <= 0.5 && Math.abs(v) <= 0.5 ? [F.dx, F.dz] : null;
   }
   function padAt(x, z) {
     const k = Math.floor(z / SP + 0.5);
@@ -2119,27 +2135,12 @@ window.createGame = function createGame(api) {
       if (ch.i !== 0) return null;
       const zc = k * SP;
       let tx = roadDX(zc), tz = 1; const tl = Math.hypot(tx, tz); tx /= tl; tz /= tl;
-      const nx = tz, nz = -tx, LT = 10 + 3.5 + 24, off = ROAD_HW + 3.5 + 5.6;
+      const nx = tz, nz = -tx, LT = 10 + 3.5 + 38, off = ROAD_HW + 3.5 + 5.6;
       return { ox: roadX(zc) + nx * ch.side * off - tx * LT * 0.5, oz: zc + nz * ch.side * off - tz * LT * 0.5, dx: tx, dz: tz, LT, chain: true };
     }
-    if (Math.abs(k) > 2 && hashI(k, 6097) < 0.3) return null;   // spiral slot
-    if (hashI(k, 6011) > 0.5 && Math.abs(k) > 1) return null;
-    const rk = hashI(k, 6047);
-    const twisted = rk > 0.48 || k === 1 || k === -1;
-    const zc = (k + (hashI(k, 6029) - 0.5) * 0.3) * SP;
-    let tx = roadDX(zc), tz = 1; const tl = Math.hypot(tx, tz); tx /= tl; tz /= tl;
-    const nx = tz, nz = -tx;
-    let side = hashI(k, 6037) < 0.5 ? 1 : -1, fwd = hashI(k, 6043) < 0.62 ? 1 : -1;
-    let L = 9, W = 5;
-    if (rk < 0.42) { L = 11; W = 6; }
-    if (rk < 0.2) { L = 14; W = 6.5; }
-    if (twisted) { L = 12; W = 6.5; }
-    if (k === 0) { L = 14; W = 6.5; fwd = 1; side = 1; }
-    if (L < 9) return null;                                   // small kickers: not worth a detour
-    const off = ROAD_HW + W * 0.5 + 5.0 + 2 * hashI(k, 6053);
-    let dx = tx * fwd + nx * side * 0.14, dz = tz * fwd + nz * side * 0.14; const dl = Math.hypot(dx, dz); dx /= dl; dz /= dl;
-    const LT = 2 * L + Math.max(1.2, L * 0.12);
-    return { ox: roadX(zc) + nx * side * off - dx * LT * 0.5, oz: zc + nz * side * off - dz * LT * 0.5, dx, dz, LT };
+    if (!kitSlot(k)) return null;
+    const K = roadKit(k), F = kitFrame(k, K);
+    return { ox: F.ox, oz: F.oz, dx: F.dx, dz: F.dz, LT: K.LT, KT: K.KT, type: K.type };
   }
   function aiPlace(x, z, yaw, speed) {
     withAI(() => {
@@ -2593,7 +2594,7 @@ window.createGame = function createGame(api) {
   // off upside down and backwards, still rotating, to come down on its wheels. Too slow: it falls off.
   // ---------------------------------------------------------------------------
   const LOOP_R = 6.5, LOOP_W = 5.2, LOOP_T = 0.3;
-  const isLoopSlot = (k) => Math.abs(k) > 2 && !chainOf(k) && hashI(k, 6097) < 0.3;
+  const isLoopSlot = (k) => Math.abs(k) > 2 && !chainOf(k) && hashI(k, 6097) < 0.14;
   const loopCache = new Map();
   function loopAt(k) {
     if (loopCache.has(k)) return loopCache.get(k);
@@ -2602,7 +2603,7 @@ window.createGame = function createGame(api) {
       const zc = k * SP;
       let tx = roadDX(zc), tz = 1; const tl = Math.hypot(tx, tz); tx /= tl; tz /= tl;
       const nx = tz, nz = -tx;
-      const side = hashI(k, 6101) < 0.5 ? 1 : -1, fwd = hashI(k, 6103) < 0.75 ? 1 : -1;
+      const side = slotSide(k), fwd = hashI(k, 6103) < 0.75 ? 1 : -1;
       const off = ROAD_HW + LOOP_W * 0.5 + 6;
       const dir = [tx * fwd, 0, tz * fwd];
       const ex = roadX(zc) + nx * side * off - dir[0] * LOOP_R * 0.5, ez = zc + nz * side * off - dir[2] * LOOP_R * 0.5;

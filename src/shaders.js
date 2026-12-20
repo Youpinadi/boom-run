@@ -314,10 +314,10 @@ fn tableTop(u: f32, v: f32, L: f32, Hh: f32, W: f32, curve: f32, D: f32, Ld: f32
 fn chainOf(k: i32) -> vec3f {
   let kc = i32(floor(f32(k) / 3.0));
   if (k < 3 && k > -6) { return vec3f(0.0); }
-  if (hashI(vec2i(kc, 7001)) > 0.4) { return vec3f(0.0); }
+  if (hashI(vec2i(kc, 7001)) > 0.15) { return vec3f(0.0); }
   return vec3f(1.0, f32(k - kc * 3), select(-1.0, 1.0, hashI(vec2i(kc, 7003)) < 0.5));
 }
-const CH_L = 10.0; const CH_H = 2.6; const CH_W = 7.0; const CH_CV = 0.7; const CH_D = 3.5; const CH_LD = 24.0;
+const CH_L = 10.0; const CH_H = 2.6; const CH_W = 7.0; const CH_CV = 0.7; const CH_D = 3.5; const CH_LD = 38.0;
 
 fn pick(a: Ramp, b: Ramp) -> Ramp {
   if (b.h > a.h) { return b; }
@@ -357,7 +357,7 @@ fn spiralRamp(d: vec2f, ang: f32, cw: f32) -> Ramp {
 // Roadside spirals: some slots get one instead of a normal ramp. Its arc swings away from the road, so you
 // peel off the road into it and get launched back over the road.
 const SPIRAL_D = 18.0;
-fn isSpiralSlot(k: i32) -> bool { return abs(k) > 2 && hashI(vec2i(k, 6097)) < 0.3; }
+fn isSpiralSlot(k: i32) -> bool { return abs(k) > 2 && hashI(vec2i(k, 6097)) < 0.14; }
 
 fn bigRamp(xz: vec2f) -> Ramp {
   var out = Ramp(0.0, 0.0, 0.0, 0.0);
@@ -374,7 +374,7 @@ fn bigRamp(xz: vec2f) -> Ramp {
   if (r0 < 0.16) { kind = 3; }   // gap jump
   var ang = hashI(ci + vec2i(3, 55)) * 6.2831853;
   var org = (cell + (vec2f(hashI(ci + vec2i(9, 1)), hashI(ci + vec2i(4, 8))) - 0.5) * 0.3) * RAMP_CELL;
-  if (kind == 0 || hashI(ci + vec2i(211, 97)) > 0.55) { return out; }   // fewer, bigger set pieces
+  if (kind == 0 || hashI(ci + vec2i(211, 97)) > 0.3) { return out; }   // fewer, bigger set pieces
   if (abs(roadSD(org)) < 42.0) { return out; }
   let dir = vec2f(sin(ang), cos(ang));
   let side = vec2f(dir.y, -dir.x);
@@ -383,23 +383,13 @@ fn bigRamp(xz: vec2f) -> Ramp {
   let u = dot(d, dir);
   let v = dot(d, side);
 
-  if (kind == 1) { return wedge(u, v, 9.0, 1.7, 5.0, 0.7); }
-  if (kind == 6) {   // twisted: left- or right-handed
-    let tw = select(-0.75, 0.75, hashI(ci + vec2i(77, 3)) < 0.5);
-    return ramp2(u, v, 15.0, 3.2, 7.5, 0.55, tw);
-  }
-  if (kind == 2) { return wedge(u, v, 16.0, 3.8, 7.0, 0.7); }
-  if (kind == 3) {
-    out = wedge(u, v, 16.0, 3.8, 7.0, 0.7);
-    // Landing ramp after a 20 m gap
-    let u2 = u - 36.0;
-    if (u2 > -8.0 && u2 < 22.0 && abs(v) < 9.8) {
-      var h2 = 3.6 * (1.0 - max(u2, 0.0) / 22.0);
-      if (u2 < 0.0) { let tb = 1.0 + u2 / 8.0; h2 *= tb * tb * (3.0 - 2.0 * tb); }   // back of the landing: gentle, not a wall
-      let hs = rampSide(h2, v, 7.0);
-      if (hs > out.h) { out = Ramp(hs, step(0.02, hs), u, 0.0); }
-    }
-    return out;
+  // launch + landing kits, centred on the cell point so they never cross into a neighbour cell
+  if (kind == 1 || kind == 2 || kind == 3 || kind == 6) {
+    var K = Kit(12.0, 3.4, 6.0, 0.36, 0.0, 12.0, 1.0, 0.0, 24.0, 9.0);                     // kicker table
+    if (kind == 2) { K = Kit(16.0, 4.6, 7.0, 0.32, 0.0, 14.0, 1.0, 0.0, 24.0, 11.0); }    // big air
+    if (kind == 3) { K = Kit(14.0, 4.0, 7.0, 0.34, 0.0, 8.0, 1.0, 0.0, 30.0, 10.0); }      // step-down
+    if (kind == 6) { K = Kit(13.0, 3.4, 7.0, 0.34, select(-0.75, 0.75, hashI(ci + vec2i(77, 3)) < 0.5), 12.0, 1.0, 0.0, 24.0, 13.0); }   // twisted
+    return jumpKit(u + kitLen(K) * 0.5, v, K);
   }
   if (kind == 4) {
     // Quarter-pipe: circular face that ends near 60 degrees, then a short deck and back
@@ -416,7 +406,7 @@ fn bigRamp(xz: vec2f) -> Ramp {
     out.lip = smoothstep(Uq - 0.6, Uq - 0.2, u) * (1.0 - step(Uq + 0.6, u));
     return out;
   }
-  if (kind == 7) { return spiralRamp(d, ang, select(-1.0, 1.0, hashI(ci + vec2i(61, 29)) < 0.5)); }
+  if (kind == 7) { return halfPipe(u + HP_LEN * 0.5, v, select(-1.0, 1.0, hashI(ci + vec2i(61, 29)) < 0.5)); }   // twisted half-pipe
   // kind 5: banked curve, an arc whose surface rises toward the outside (carve around it)
   let Ra = 17.0;
   let Wb = 7.5;
@@ -445,7 +435,7 @@ fn smallRamp(xz: vec2f) -> Ramp {
   let cell = floor((xz + off) / SMALL_CELL + 0.5);
   let ci = vec2i(cell);
   let r0 = hashI(ci + vec2i(57, 211));
-  if (r0 > 0.16) { return out; }
+  if (r0 > 0.05) { return out; }
   let ang = hashI(ci + vec2i(13, 77)) * 6.2831853;
   let org = (cell + (vec2f(hashI(ci + vec2i(5, 19)), hashI(ci + vec2i(31, 2))) - 0.5) * 0.35) * SMALL_CELL - off;
   if (abs(roadSD(org)) < 13.0) { return out; }
@@ -454,8 +444,8 @@ fn smallRamp(xz: vec2f) -> Ramp {
   let dir = vec2f(sin(ang), cos(ang));
   let u = dot(d, dir) + 6.2;                 // centered on its cell point so it never crosses into a neighbour cell
   let v = dot(d, vec2f(dir.y, -dir.x));
-  if (r0 < 0.11) { return ramp2(u, v, 6.5, 1.3, 4.4, 0.6, select(-0.6, 0.6, hashI(ci + vec2i(8, 88)) < 0.5)); }   // small twisted kicker
-  if (r0 < 0.16) { return wedge(u, v, 5.5, 1.1, 4.0, 0.8); }   // small kicker
+  if (r0 < 0.035) { return ramp2(u, v, 6.5, 1.3, 4.4, 0.6, select(-0.6, 0.6, hashI(ci + vec2i(8, 88)) < 0.5)); }   // small twisted kicker
+  if (r0 < 0.05) { return wedge(u, v, 5.5, 1.1, 4.0, 0.8); }   // small kicker
   // roller: a smooth hump you can pre-jump
   let L = 6.0;
   if (u <= 0.0 || u >= L || abs(v) > 3.0) { return out; }
@@ -469,10 +459,105 @@ fn smallRamp(xz: vec2f) -> Ramp {
 
 // ---- Roadside ramps: one every ROADSIDE_SP m along the road, on the shoulder just past the asphalt,
 // facing along the road (either way) and angled slightly outward so you can swerve off and launch.
-const ROADSIDE_SP = 46.0;
+const ROADSIDE_SP = 60.0;
+// ---- Jump kits: a launch face (curved, lip <= ~22 deg, optional twist), a table that steps down a
+// little, then a long rounded downslope. Short jumps land on the table, long ones on the downslope;
+// there is no gap to case into. Fields: gap = table length, Ld = downslope length, LW = table width.
+struct Kit { L: f32, H: f32, W: f32, cv: f32, tw: f32, gap: f32, LH: f32, Lb: f32, Ld: f32, LW: f32 };
+fn kitLaunchLen(K: Kit) -> f32 { if (K.L < 0.0) { return HP_LEN; } return K.L; }
+fn kitLen(K: Kit) -> f32 { if (K.L < 0.0) { return HP_LEN; } return K.L + K.gap + K.Ld; }
+// Twisted half-pipe: a U channel (flat floor, curved walls up to ~60 deg) that snakes a little and
+// whose cross-section rocks from one side to the other along its length, so the walls take turns rising.
+const HP_LEN = 72.0;
+fn halfPipe(u: f32, v: f32, twist: f32) -> Ramp {
+  var out = Ramp(0.0, 0.0, u, 0.0);
+  if (u <= 0.0 || u >= HP_LEN) { return out; }
+  let s = u / HP_LEN;
+  let fade = smoothstep(0.0, 0.13, s) * smoothstep(1.0, 0.87, s);
+  let x = v - 1.6 * sin(s * 6.2831853) * twist * fade;           // the channel snakes a little (straight at the mouth)
+  let ax = abs(x);
+  let b = 3.2; let R = 6.5; let wR = R * 0.866;                  // walls end at 60 deg
+  let Hw = R * 0.5;
+  var h = 0.0;
+  if (ax > b) {
+    if (ax < b + wR) { let e = ax - b; h = R - sqrt(R * R - e * e); }
+    else if (ax < b + wR + 1.6) { h = Hw; }                     // deck along the top of each wall
+    else { let o = (ax - b - wR - 1.6) / 6.5; h = Hw * (1.0 - smoothstep(0.0, 1.0, o)); }   // outer slope
+  }
+  // rock the whole section: one wall up, then the other (about +-18 deg)
+  let bank = tan(0.32 * sin(s * 6.2831853 * 1.5 + 0.6) * twist);
+  h += clamp(x, -(b + wR), b + wR) * bank * smoothstep(b + wR + 8.0, b + wR + 1.0, ax);
+  h = max(h, 0.0) * fade;
+  out.h = h;
+  out.mask = step(0.02, h);
+  out.lip = smoothstep(0.85, 0.95, (ax - b) / wR) * (1.0 - step(1.0, (ax - b) / wR)) * step(0.3, fade);   // stripes on the coping
+  return out;
+}
+fn jumpKit(u: f32, v: f32, K: Kit) -> Ramp {
+  if (K.L < 0.0) { return halfPipe(u, v, K.tw); }
+  var out = Ramp(0.0, 0.0, u, 0.0);
+  let KT = kitLen(K);
+  if (u <= 0.0 || u >= KT || abs(v) > max(K.W, K.LW) * 0.5 + 6.2) { return out; }
+  var h = 0.0;
+  // face: a curved transition over the first 60%, then straight to the lip, so the car leaves level
+  // with the lip instead of being kicked into a backflip (lip slope <= 0.4, ~22 deg)
+  let Lt = 0.6 * K.L;
+  let S = min(K.cv, K.H / (K.L - Lt * 0.5));                   // cv = lip slope (tan of the lip angle)
+  let Hh = S * (K.L - Lt * 0.5);
+  if (u < K.L) {
+    if (u < Lt) { h = S * u * u / (2.0 * Lt); } else { h = S * Lt * 0.5 + S * (u - Lt); }
+    let tw = clamp(K.tw, -0.42, 0.42);
+    let t = u / K.L;
+    if (tw != 0.0) { h += v * tan(tw * t * t) * smoothstep(0.0, 0.25, t); }
+  } else if (u < K.L + K.gap) {
+    h = Hh * (1.0 - 0.14 * (u - K.L) / K.gap);
+  } else {
+    let t = (u - K.L - K.gap) / K.Ld;
+    h = Hh * 0.86 * (1.0 - t) * (1.0 - t);                       // steepest just past the knuckle, flat at the end
+  }
+  let Wc = mix(K.W, K.LW, smoothstep(K.L, K.L + 6.0, u));
+  out.h = rampSide(max(h, 0.0), v, Wc);
+  out.mask = step(0.02, out.h);
+  out.lip = max(smoothstep(K.L - 1.2, K.L - 0.7, u) * step(u, K.L),
+                (1.0 - smoothstep(0.3, 0.7, abs(u - K.L - K.gap))) * 0.8);   // lip, and the knuckle to aim past
+  return out;
+}
+// Roadside kit for slot k. Types: 0 kicker + landing, 1 big air + big landing, 2 twisted kicker + wide
+// landing, 3 steep launcher (free air). Sides alternate with the slot parity so long kits never overlap.
+fn roadKit(k: i32) -> Kit {
+  let rk = hashI(vec2i(k, 6047));
+  var K = Kit(15.0, 4.2, 6.0, 0.36, 0.0, 18.0, 1.0, 0.0, 30.0, 10.0);               // kicker table
+  if (rk >= 0.25 && rk < 0.45) { K = Kit(22.0, 6.2, 7.0, 0.31, 0.0, 28.0, 1.0, 0.0, 40.0, 12.0); }   // big air
+  if ((rk >= 0.45 && rk < 0.75) || k == 1 || k == -1) {
+    K = Kit(15.0, 4.0, 6.5, 0.34, select(-0.75, 0.75, hashI(vec2i(k, 6067)) < 0.5), 20.0, 1.0, 0.0, 32.0, 15.0);   // twisted
+  }
+  if (rk >= 0.75 && abs(k) > 1) { K = Kit(-1.0, 0.0, 32.0, 0.0, select(-1.0, 1.0, hashI(vec2i(k, 6067)) < 0.5), 0.0, 0.0, 0.0, 0.0, 32.0); }   // twisted half-pipe
+  if (k == 0) { K = Kit(22.0, 6.2, 7.0, 0.31, 0.0, 28.0, 1.0, 0.0, 40.0, 12.0); }   // a big one just ahead of the start
+  return K;
+}
+fn slotSide(k: i32) -> f32 { return select(-1.0, 1.0, ((k + i32(TOFF.x)) & 1) == 0); }
+// slot has a kit? (not a chain, a loop, or right next to a chain)
+fn kitSlot(k: i32) -> bool {
+  if (chainOf(k).x > 0.0 || isSpiralSlot(k)) { return false; }
+  if (chainOf(k - 1).x > 0.0 || chainOf(k + 1).x > 0.0) { return false; }
+  return hashI(vec2i(k, 6011)) < 0.38 || abs(k) <= 1;
+}
+// start point (u = 0) and direction of slot k's kit
+fn kitFrame(k: i32, K: Kit) -> vec4f {
+  let zc = (f32(k) + (hashI(vec2i(k, 6029)) - 0.5) * 0.06) * ROADSIDE_SP;
+  let t = normalize(vec2f(roadDX(zc), 1.0));
+  let n = vec2f(t.y, -t.x);
+  let side = slotSide(k);
+  var fwd = select(-1.0, 1.0, hashI(vec2i(k, 6043)) < 0.75);
+  if (k == 0) { fwd = 1.0; }
+  let off = ROAD_HW + max(K.W, K.LW) * 0.5 + 4.0 + 2.0 * hashI(vec2i(k, 6053));
+  let dir = normalize(t * fwd + n * side * 0.08);
+  let org = vec2f(roadX(zc), zc) + n * side * off - dir * (kitLen(K) * 0.5);
+  return vec4f(org, dir);
+}
+
 fn roadsideSlot(xz: vec2f, k: i32) -> Ramp {
   var out = Ramp(0.0, 0.0, 0.0, 0.0);
-  let r0 = hashI(vec2i(k, 6011));
   let ch = chainOf(k);
   if (ch.x > 0.0) {
     let zc = f32(k) * ROADSIDE_SP;
@@ -484,28 +569,14 @@ fn roadsideSlot(xz: vec2f, k: i32) -> Ramp {
     if (dot(d, d) > (LT + 4.0) * (LT + 4.0)) { return out; }
     return tableTop(dot(d, t), dot(d, vec2f(t.y, -t.x)), CH_L, CH_H, CH_W, CH_CV, CH_D, CH_LD);
   }
-  if (isSpiralSlot(k)) { return out; }   // a half loop stands here (a mesh, see game.js)
-  if (r0 > 0.5 && abs(k) > 1) { return out; }
-  let zc = (f32(k) + (hashI(vec2i(k, 6029)) - 0.5) * 0.3) * ROADSIDE_SP;
-  let t = normalize(vec2f(roadDX(zc), 1.0));
-  let n = vec2f(t.y, -t.x);
-  var side = select(-1.0, 1.0, hashI(vec2i(k, 6037)) < 0.5);
-  var fwd = select(-1.0, 1.0, hashI(vec2i(k, 6043)) < 0.62);   // more ramps face the usual driving direction
-  let rk = hashI(vec2i(k, 6047));
-  var L = 9.0; var H = 1.7; var W = 5.0; var cv = 0.7;           // kicker
-  if (rk < 0.42) { L = 11.0; H = 2.9; W = 6.0; cv = 0.95; }      // steep curved launcher
-  if (rk < 0.2)  { L = 14.0; H = 3.4; W = 6.5; cv = 0.75; }      // big ramp
-  var tw = 0.0;
-  if (rk > 0.48 || k == 1 || k == -1) { L = 12.0; H = 2.6; W = 6.5; cv = 0.55; tw = select(-0.75, 0.75, hashI(vec2i(k, 6067)) < 0.5); }   // twisted (one right after the start)
-  if (k == 0) { L = 14.0; H = 3.4; W = 6.5; cv = 0.75; fwd = 1.0; side = 1.0; tw = 0.0; }   // one just ahead of the start
-  var off = ROAD_HW + W * 0.5 + 5.0 + 2.0 * hashI(vec2i(k, 6053));
-  var outA = 0.14;
-  let dir = normalize(t * fwd + n * side * outA);
-  let LT = 2.0 * L + max(1.2, L * 0.12);
-  let org = vec2f(roadX(zc), zc) + n * side * off - dir * (LT * 0.5);
-  let d = xz - org;
-  if (dot(d, d) > (LT + 4.0) * (LT + 4.0)) { return out; }
-  return ramp2(dot(d, dir), dot(d, vec2f(dir.y, -dir.x)), L, H, W, cv, tw);
+  if (!kitSlot(k)) { return out; }
+  let K = roadKit(k);
+  let F = kitFrame(k, K);
+  let d = xz - F.xy;
+  let KT = kitLen(K);
+  let u = dot(d, F.zw);
+  if (u < -4.0 || u > KT + 4.0 || abs(dot(d, vec2f(F.w, -F.z))) > 22.0) { return out; }
+  return jumpKit(u, dot(d, vec2f(F.w, -F.z)), K);
 }
 // ---- Turbo pads: a glowing strip on the approach to some roadside ramps, PAD_GAP m before the face.
 // (mirrored in game.js padAt() for the gameplay side). Returns (mask, along -0.5..0.5, across -0.5..0.5, 0).
@@ -528,32 +599,14 @@ fn padSlot(xz: vec2f, k: i32) -> vec4f {
     if (abs(u) > 0.5 || abs(v) > 0.5) { return vec4f(0.0); }
     return vec4f(1.0, u, v, 0.0);
   }
-  if (isSpiralSlot(k)) { return vec4f(0.0); }
-  let r0 = hashI(vec2i(k, 6011));
-  if (r0 > 0.5 && abs(k) > 1) { return vec4f(0.0); }
-  if (k != 0 && hashI(vec2i(k, 6071)) > 0.5) { return vec4f(0.0); }   // only some ramps get one
-  let rk = hashI(vec2i(k, 6047));
-  let twisted = rk > 0.48 || k == 1 || k == -1;
-  if (!(k == 0 || twisted || rk < 0.42)) { return vec4f(0.0); }       // launchers, big and twisted ramps only
-  let zc = (f32(k) + (hashI(vec2i(k, 6029)) - 0.5) * 0.3) * ROADSIDE_SP;
-  let t = normalize(vec2f(roadDX(zc), 1.0));
-  let n = vec2f(t.y, -t.x);
-  var side = select(-1.0, 1.0, hashI(vec2i(k, 6037)) < 0.5);
-  var fwd = select(-1.0, 1.0, hashI(vec2i(k, 6043)) < 0.62);
-  var L = 9.0; var W = 5.0;
-  if (rk < 0.42) { L = 11.0; W = 6.0; }
-  if (rk < 0.2)  { L = 14.0; W = 6.5; }
-  if (twisted) { L = 12.0; W = 6.5; }
-  if (k == 0) { L = 14.0; W = 6.5; fwd = 1.0; side = 1.0; }
-  let off = ROAD_HW + W * 0.5 + 5.0 + 2.0 * hashI(vec2i(k, 6053));
-  // ramps are double-sided: the pad always sits on the approach side for traffic driving along +z
-  let dir = normalize(t * fwd + n * side * 0.14) * fwd;
-  let LT = 2.0 * L + max(1.2, L * 0.12);
-  let org = vec2f(roadX(zc), zc) + n * side * off - dir * (LT * 0.5);
-  let c = org - dir * (PAD_GAP + PAD_LEN * 0.5);
+  if (!kitSlot(k)) { return vec4f(0.0); }
+  if (k != 0 && hashI(vec2i(k, 6071)) > 0.55) { return vec4f(0.0); }   // only some kits get one
+  let K = roadKit(k);
+  let F = kitFrame(k, K);
+  let c = F.xy - F.zw * (PAD_GAP + PAD_LEN * 0.5);
   let d = xz - c;
-  let u = dot(d, dir) / PAD_LEN;
-  let v = dot(d, vec2f(dir.y, -dir.x)) / PAD_W;
+  let u = dot(d, F.zw) / PAD_LEN;
+  let v = dot(d, vec2f(F.w, -F.z)) / PAD_W;
   if (abs(u) > 0.5 || abs(v) > 0.5) { return vec4f(0.0); }
   return vec4f(1.0, u, v, 0.0);
 }
