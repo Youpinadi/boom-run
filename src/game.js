@@ -1668,7 +1668,7 @@ window.createGame = function createGame(api) {
     if (hashI(k, 6011) > 0.8 && Math.abs(k) > 1) return null;
     if (k !== 0 && hashI(k, 6071) > 0.5) return null;
     const rk = hashI(k, 6047);
-    const twisted = rk > 0.68 || k === 1 || k === -1;
+    const twisted = rk > 0.48 || k === 1 || k === -1;
     if (!(k === 0 || twisted || rk < 0.42)) return null;
     const zc = (k + (hashI(k, 6029) - 0.5) * 0.3) * SP;
     let tx = roadDX(zc), tz = 1; const tl = Math.hypot(tx, tz); tx /= tl; tz /= tl;
@@ -2123,7 +2123,7 @@ window.createGame = function createGame(api) {
     }
     if (hashI(k, 6011) > 0.8 && Math.abs(k) > 1) return null;
     const rk = hashI(k, 6047);
-    const twisted = rk > 0.68 || k === 1 || k === -1;
+    const twisted = rk > 0.48 || k === 1 || k === -1;
     const zc = (k + (hashI(k, 6029) - 0.5) * 0.3) * SP;
     let tx = roadDX(zc), tz = 1; const tl = Math.hypot(tx, tz); tx /= tl; tz /= tl;
     const nx = tz, nz = -tx;

@@ -330,12 +330,12 @@ fn bigRamp(xz: vec2f) -> Ramp {
   let ci = vec2i(cell);
   let r0 = hashI(ci + vec2i(101, 7));
   var kind = 0;
-  if (r0 < 0.88) { kind = 5; }   // banked curve
-  if (r0 < 0.76) { kind = 4; }   // quarter-pipe
-  if (r0 < 0.64) { kind = 6; }   // twisted ramp
-  if (r0 < 0.50) { kind = 1; }   // kicker
-  if (r0 < 0.36) { kind = 2; }   // big ramp
-  if (r0 < 0.20) { kind = 3; }   // gap jump
+  if (r0 < 0.90) { kind = 5; }   // banked curve
+  if (r0 < 0.80) { kind = 4; }   // quarter-pipe
+  if (r0 < 0.70) { kind = 6; }   // twisted ramp (the most common kind)
+  if (r0 < 0.38) { kind = 1; }   // kicker
+  if (r0 < 0.28) { kind = 2; }   // big ramp
+  if (r0 < 0.16) { kind = 3; }   // gap jump
   var ang = hashI(ci + vec2i(3, 55)) * 6.2831853;
   var org = (cell + (vec2f(hashI(ci + vec2i(9, 1)), hashI(ci + vec2i(4, 8))) - 0.5) * 0.3) * RAMP_CELL;
   if (kind == 0) { return out; }
@@ -417,8 +417,8 @@ fn smallRamp(xz: vec2f) -> Ramp {
   let dir = vec2f(sin(ang), cos(ang));
   let u = dot(d, dir) + 6.2;                 // centered on its cell point so it never crosses into a neighbour cell
   let v = dot(d, vec2f(dir.y, -dir.x));
-  if (r0 < 0.14) { return ramp2(u, v, 5.5, 1.0, 3.8, 0.6, select(-0.6, 0.6, hashI(ci + vec2i(8, 88)) < 0.5)); }   // small twisted kicker
-  if (r0 < 0.3) { return wedge(u, v, 4.5, 0.85, 3.4, 0.8); }   // small kicker
+  if (r0 < 0.32) { return ramp2(u, v, 5.5, 1.0, 3.8, 0.6, select(-0.6, 0.6, hashI(ci + vec2i(8, 88)) < 0.5)); }   // small twisted kicker
+  if (r0 < 0.44) { return wedge(u, v, 4.5, 0.85, 3.4, 0.8); }   // small kicker
   // roller: a smooth hump you can pre-jump
   let L = 6.0;
   if (u <= 0.0 || u >= L || abs(v) > 3.0) { return out; }
@@ -459,7 +459,7 @@ fn roadsideSlot(xz: vec2f, k: i32) -> Ramp {
   if (rk < 0.42) { L = 11.0; H = 2.9; W = 6.0; cv = 0.95; }      // steep curved launcher
   if (rk < 0.2)  { L = 14.0; H = 3.4; W = 6.5; cv = 0.75; }      // big ramp
   var tw = 0.0;
-  if (rk > 0.68 || k == 1 || k == -1) { L = 11.0; H = 2.2; W = 6.0; cv = 0.55; tw = select(-0.75, 0.75, hashI(vec2i(k, 6067)) < 0.5); }   // twisted (one right after the start)
+  if (rk > 0.48 || k == 1 || k == -1) { L = 11.0; H = 2.2; W = 6.0; cv = 0.55; tw = select(-0.75, 0.75, hashI(vec2i(k, 6067)) < 0.5); }   // twisted (one right after the start)
   if (k == 0) { L = 14.0; H = 3.4; W = 6.5; cv = 0.75; fwd = 1.0; side = 1.0; tw = 0.0; }   // one just ahead of the start
   var off = ROAD_HW + W * 0.5 + 5.0 + 2.0 * hashI(vec2i(k, 6053));
   var outA = 0.14;
@@ -495,7 +495,7 @@ fn padSlot(xz: vec2f, k: i32) -> vec4f {
   if (r0 > 0.8 && abs(k) > 1) { return vec4f(0.0); }
   if (k != 0 && hashI(vec2i(k, 6071)) > 0.5) { return vec4f(0.0); }   // only some ramps get one
   let rk = hashI(vec2i(k, 6047));
-  let twisted = rk > 0.68 || k == 1 || k == -1;
+  let twisted = rk > 0.48 || k == 1 || k == -1;
   if (!(k == 0 || twisted || rk < 0.42)) { return vec4f(0.0); }       // launchers, big and twisted ramps only
   let zc = (f32(k) + (hashI(vec2i(k, 6029)) - 0.5) * 0.3) * ROADSIDE_SP;
   let t = normalize(vec2f(roadDX(zc), 1.0));
