@@ -3527,6 +3527,8 @@ window.createGame = function createGame(api) {
     const hAbove = Math.max(0, car.pos[1] - COM_Y - car.groundH);
     u.set([car.pos[0], car.pos[2], Math.atan2(car.heading[0], car.heading[2]), 0.85 * Math.exp(-hAbove * 0.4)], 192);
     u.set([0, Math.min(state.bombs.length, MAX_BOMBS), 0, 0], 196);
+    // car air wash for the grass: height above ground, horizontal velocity (spare .w slots of the sky uniforms)
+    u[247] = car.dead ? 99 : hAbove; u[251] = car.vel[0]; u[255] = car.vel[2];
     u[50] = speedFx;   // composite: radial speed blur / chromatic aberration
   }
 

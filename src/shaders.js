@@ -2205,6 +2205,25 @@ fn wnoise(p: vec2f) -> f32 {   // smooth value noise for the wind gust field
   let dcar = root.xz - G.carShadow.xy;
   let cd = length(dcar);
   if (cd < 2.2 && G.carShadow.w > 0.0) { lean += dcar / max(cd, 0.01) * 1.6 * (1.0 - cd / 2.2); }
+  // Air wash: a fast car skimming over (or tearing through) the grass blows it apart sideways and drags a
+  // wake behind it that keeps fluttering for a few metres
+  let cvel = vec2f(G.sky3.w, G.sky4.w);
+  let csp = length(cvel);
+  let chgt = G.sky2.w;
+  if (csp > 9.0 && chgt < 7.0) {
+    let vd = cvel / csp;
+    let along = dot(dcar, vd);                          // + ahead of the car, - behind it
+    let perp = dcar - vd * along;
+    let pd = length(perp);
+    let reach = 2.6 + chgt * 0.45 + csp * 0.04;          // a higher, faster car spreads it wider
+    let inWake = smoothstep(2.5, 0.0, along) * smoothstep(-6.0 - csp * 0.35, -1.0, along);
+    let s = saturate((csp - 9.0) / 18.0) * (1.0 - smoothstep(1.0, 7.0, chgt)) * inWake * (1.0 - smoothstep(reach * 0.6, reach, pd));
+    if (s > 0.0) {
+      let side = select(vec2f(vd.y, -vd.x), perp / pd, pd > 0.05);
+      let flut = sin(G.time * 31.0 + bl.c.z * 40.0 + along * 1.7) * 0.35;
+      lean += (side * (1.4 + flut) + vd * 0.7) * s;
+    }
+  }
   let fl = bl.c.y;                                     // trampled by the car: lies down
   lean += facing * fl * 2.2;
   let ll = length(lean);
