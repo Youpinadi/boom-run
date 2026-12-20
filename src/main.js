@@ -343,7 +343,7 @@
     if (runStart >= 0) terrainRuns.push([runStart * per, (TCHN * TCHN - runStart) * per]);
   }
   const FAR_N = 1024, FAR_EXT = 6400;
-  const HDR = 4;
+  const HDR = 8;   // header: near centre, far centre, morph amount, morph reference height
   const NEAR_TEXEL = HM_EXT / HM_N;           // 0.3125 m
   const FAR_TEXEL = FAR_EXT / FAR_N;          // 6.25 m
   const terrain = { near: [0, 0], far: [0, 0] };
@@ -405,12 +405,19 @@
     const i0 = iz * n + ix, i1 = i0 + n;
     return (arr[i0] * (1 - fx) + arr[i0 + 1] * fx) * (1 - fz) + (arr[i1] * (1 - fx) + arr[i1 + 1] * fx) * fz;
   }
+  // New-map transition state (see morphH in the shaders): k = 1 normal, 0 flat at height ref
+  const morph = { k: 1, ref: 0, dirty: true };
+  function rawHeightAt(x, z) {
+    const lim = HM_EXT / 2 - 12;
+    if (Math.abs(x - cpu.baseC[0]) < lim && Math.abs(z - cpu.baseC[1]) < lim) return sampleCpu(cpu.base, HM_N, HM_EXT, cpu.baseC, x, z);
+    return sampleCpu(cpu.far, FAR_N, FAR_EXT, cpu.farC, x, z);
+  }
   function cpuHeightAt(x, z) {
     const lim = HM_EXT / 2 - 12;
     if (Math.abs(x - cpu.baseC[0]) < lim && Math.abs(z - cpu.baseC[1]) < lim) {
-      return sampleCpu(cpu.base, HM_N, HM_EXT, cpu.baseC, x, z) + sampleCpu(cpu.crater, HM_N, HM_EXT, cpu.craterC, x, z);
+      return morph.ref + (sampleCpu(cpu.base, HM_N, HM_EXT, cpu.baseC, x, z) - morph.ref) * morph.k + sampleCpu(cpu.crater, HM_N, HM_EXT, cpu.craterC, x, z) * morph.k;
     }
-    return sampleCpu(cpu.far, FAR_N, FAR_EXT, cpu.farC, x, z);
+    return morph.ref + (sampleCpu(cpu.far, FAR_N, FAR_EXT, cpu.farC, x, z) - morph.ref) * morph.k;
   }
 
   // Water surface level at (x, z), or -1e4 where there's no water (fine grid only)
@@ -461,7 +468,8 @@
   function cpuWaterAt(x, z) {
     const lim = HM_EXT / 2 - 3;
     if (Math.abs(x - cpu.baseC[0]) > lim || Math.abs(z - cpu.baseC[1]) > lim) return -1e4;
-    return sampleCpu(cpu.water, HM_N, HM_EXT, cpu.baseC, x, z);
+    const w = sampleCpu(cpu.water, HM_N, HM_EXT, cpu.baseC, x, z);
+    return w > -1e3 ? morph.ref + (w - morph.ref) * morph.k : w;
   }
 
   // Re-center the terrain grids on (fx, fz) when the player gets far from their centers.
@@ -485,7 +493,7 @@
       terrain.near = nc;
     }
     if (moveFar) terrain.far = [Math.round(fx / farSnap) * farSnap, Math.round(fz / farSnap) * farSnap];
-    device.queue.writeBuffer(baseBuf, 0, new Float32Array([...terrain.near, ...terrain.far]));
+    device.queue.writeBuffer(baseBuf, 0, new Float32Array([...terrain.near, ...terrain.far, morph.k, morph.ref]));
     const cp = enc.beginComputePass();
     if (moveNear) { cp.setPipeline(bakeNearPipeline); cp.setBindGroup(0, bakeNearBG); cp.dispatchWorkgroups(HM_N / 16, HM_N / 16); }
     if (moveFar) { cp.setPipeline(bakeFarPipeline); cp.setBindGroup(0, bakeFarBG); cp.dispatchWorkgroups(FAR_N / 16, FAR_N / 16); }
@@ -495,7 +503,7 @@
     const jobs = [];
     if (moveNear) {
       const c = terrain.near.slice();
-      jobs.push(readback(baseBuf, HDR * 4, HM_N * HM_N * 4, (d) => { cpu.base.set(d); cpu.baseC = c; }));
+      jobs.push(readback(baseBuf, HDR * 4, HM_N * HM_N * 4, (d) => { cpu.base.set(d); cpu.baseC = c; cpu.baseReady = true; }));
       jobs.push(readback(baseBuf, WOFF * 4, HM_N * HM_N * 4, (d) => { cpu.water.set(d); reapplyWaterStamps(); }));
       jobs.push(readback(heightBuf, 0, HM_N * HM_N * 4, (d) => { cpu.crater.set(d); cpu.craterC = c; }));
     }
@@ -2546,7 +2554,22 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
   soundChk.addEventListener('change', () => setSound(soundChk.checked));
   muteBtn.addEventListener('click', (e) => { e.stopPropagation(); setSound(!settings.sound); });
   // New terrain: reload with a fresh seed (the seed is in the URL, so a world can be shared or revisited)
-  const newWorld = () => { const u = new URL(location.href); u.searchParams.set('seed', String(1 + Math.floor(Math.random() * 999999))); location.href = u.toString(); };
+  // New map: the land sinks flat around the car (~1 s), the new map loads, and its hills rise out of
+  // the flat ground (see morph / morphH)
+  const newWorld = () => {
+    if (morph.anim) return;
+    const go = () => {
+      const u = new URL(location.href); u.searchParams.set('seed', String(1 + Math.floor(Math.random() * 999999)));
+      try { sessionStorage.setItem('boomrun.rise', '1'); } catch (e) { /* storage blocked */ }
+      location.href = u.toString();
+    };
+    const cp = (window.__boomCar && window.__boomCar.car.pos) || [0, 0, 0];
+    if (!cpu.baseReady) { go(); return; }
+    morph.ref = rawHeightAt(cp[0], cp[2]);
+    morph.anim = { from: morph.k, to: 0, t: 0, dur: 1.1, done: go };
+  };
+  // arriving from a new-map transition: start flat, rise once the new heights are known
+  try { if (sessionStorage.getItem('boomrun.rise')) { sessionStorage.removeItem('boomrun.rise'); morph.k = 0; morph.waitRise = true; } } catch (e) { /* storage blocked */ }
   document.getElementById('newWorldBtn').addEventListener('click', (e) => { e.stopPropagation(); newWorld(); });
   window.addEventListener('keydown', (e) => { if ((e.key === 'n' || e.key === 'N') && !e.ctrlKey && !e.metaKey && !e.repeat && !(e.target instanceof HTMLInputElement)) newWorld(); });
   // Night mode: rebuilds the sky and lighting, so it reloads the page (same terrain)
@@ -2611,6 +2634,23 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
     }
     const realDt = Math.min((now - last) / 1000, 1 / 20);
     last = now;
+    // new-map transition: ease the height morph and push it to the GPU header
+    if (morph.waitRise && cpu.baseReady && window.__boomCar) {
+      const cp = window.__boomCar.car.pos;
+      morph.ref = rawHeightAt(cp[0], cp[2]);
+      morph.waitRise = false;
+      morph.anim = { from: 0, to: 1, t: 0, dur: 1.8, delay: 0.25 };
+      morph.dirty = true;
+    }
+    if (morph.anim) {
+      const a = morph.anim;
+      if (a.delay > 0) a.delay -= realDt; else a.t += realDt;
+      const x = Math.min(1, a.t / a.dur), e = x * x * (3 - 2 * x);
+      morph.k = a.from + (a.to - a.from) * e;
+      morph.dirty = true;
+      if (x >= 1) { morph.anim = null; if (a.done) a.done(); }
+    }
+    if (morph.dirty) { device.queue.writeBuffer(baseBuf, 16, new Float32Array([morph.k, morph.ref])); morph.dirty = false; }
     const dt = realDt * settings.timeScale * (game.timeScale ? game.timeScale() : 1);   // jump-cam slow motion
 
     fpsAcc += realDt; fpsFrames++;
