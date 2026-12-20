@@ -1716,12 +1716,15 @@ fn pebbles(xz: vec2f, cellSize: f32) -> f32 {
   let mDark = smoothstep(0.5, 0.75, fbm(xz * 0.05 + vec2f(7.0, 70.0), o4));
   let bm = biome(xz);
   let gcov = grassCoverB(xz, slope, o5, mSand, bm);
-  let mGrass = gcov.x;
+  // same curve as the blade density in grassBuild (full blades from ~0.16 cover), so wherever grass
+  // grows the ground under it is grassy soil too: patches sit on their own footprint, also in the desert
+  let mGrass = smoothstep(0.0, 0.16, gcov.x);
   let mRock = smoothstep(0.18, 0.4, slope + (fbm(xz * 0.03, select(2, 3, dist < 150.0)) - 0.5) * 0.25);
 
   var albedo = mix(soil, soilDark, mDark * 0.7);
   albedo = mix(albedo, sand, mSand);
-  albedo = mix(albedo, mix(grassDry, grass, gcov.y) * 0.8, mGrass * 0.9);
+  let turf = mix(mix(grassDry, grass, gcov.y) * 0.8, vec3f(0.075, 0.07, 0.04), 0.3);   // thatch and roots
+  albedo = mix(albedo, turf, mGrass * 0.92);
   if (mRock > 0.0) { albedo = mix(albedo, rock * (0.8 + 0.4 * fbm(xz * 0.4, 3)), mRock); }
 
   // ---- Surface regions
@@ -1734,7 +1737,7 @@ fn pebbles(xz: vec2f, cellSize: f32) -> f32 {
       clay *= 1.0 - 0.6 * (1.0 - smoothstep(cw, cw * 2.5, cr)) * (1.0 - smoothstep(40.0, 90.0, dist));
       clay *= 1.0 + 0.12 * smoothstep(0.15, 0.4, cr);            // plate tops a little lighter
     }
-    albedo = mix(albedo, clay, bm.x * (1.0 - mGrass * 0.85) * (1.0 - mRock * 0.4));
+    albedo = mix(albedo, clay, bm.x * (1.0 - mGrass * 0.95) * (1.0 - mRock * 0.4));
   }
   if (bm.y > 0.01) {   // salt / chalk flat: bright crust with a fine polygon pattern
     var salt = vec3f(0.33, 0.315, 0.285) * (0.9 + 0.15 * fbm(xz * 0.2 + vec2f(1.0, 4.0), 3));
@@ -1742,11 +1745,11 @@ fn pebbles(xz: vec2f, cellSize: f32) -> f32 {
       let cr = crackNet(xz, 2.2);
       salt *= 1.0 - 0.35 * (1.0 - smoothstep(0.04, 0.16, cr)) * (1.0 - smoothstep(50.0, 110.0, dist));
     }
-    albedo = mix(albedo, salt, bm.y * (1.0 - mGrass * 0.85) * (1.0 - mRock * 0.4));
+    albedo = mix(albedo, salt, bm.y * (1.0 - mGrass * 0.95) * (1.0 - mRock * 0.4));
   }
   if (bm.z > 0.01) {   // black volcanic gravel
     let volc = vec3f(0.045, 0.042, 0.042) * (0.8 + 0.5 * gnoise(xz * 4.0) * detail + 0.25 * fbm(xz * 0.2, 2));
-    albedo = mix(albedo, volc, bm.z * (1.0 - mGrass * 0.85) * (1.0 - mRock * 0.4));
+    albedo = mix(albedo, volc, bm.z * (1.0 - mGrass * 0.95) * (1.0 - mRock * 0.4));
   }
   if (bm.w > 0.01) {   // meadow: greener soil between the grass
     albedo = mix(albedo, mix(vec3f(0.07, 0.075, 0.04), albedo, 0.4), bm.w * 0.6 * (1.0 - mRock));
