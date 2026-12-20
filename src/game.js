@@ -3036,7 +3036,7 @@ window.createGame = function createGame(api) {
 
   // No start screen: drop straight into the game once the engine is set up
   setTimeout(start, 0);
-  window.__boomCar = { ai, aiCar, aiWheels, AIN, car, wheels, HULL, state, dents, dentFromWorld, api, placeCar, instances: () => instances(), desertAt, weeds, wreckCar };   // debug handle (console inspection)
+  window.__boomCar = { rampInfo, ai, aiCar, aiWheels, AIN, car, wheels, HULL, state, dents, dentFromWorld, api, placeCar, instances: () => instances(), desertAt, weeds, wreckCar };   // debug handle (console inspection)
 
   return {
     update,
