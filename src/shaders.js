@@ -47,15 +47,28 @@
   try { NIGHT = localStorage.getItem('boomrun.night') === '1'; } catch (e) { /* storage blocked */ }
   if (QS.has('night')) NIGHT = QS.get('night') === '1';
   SKY.night = NIGHT;
-  if (NIGHT) {
-    // low over the horizon and ahead of where you drive (the road heads along +z), so the chase camera sees it
+  // Both lighting sets are kept; the shaders read a blend of them (uniforms), so day <-> night can
+  // change gradually without recompiling anything. nightK: 0 day, 1 night.
+  {
+    // the moon: low over the horizon and ahead of where you drive (the road heads along +z)
     const mEl = R(0.09, 0.13), mAz = Math.PI / 2 + R(-0.3, 0.3);
-    SKY.sun = [Math.cos(mAz) * Math.cos(mEl), Math.sin(mEl), Math.sin(mAz) * Math.cos(mEl)];
-    SKY.sunCol = [0.34, 0.42, 0.6];
-    SKY.horizon = [0.028, 0.04, 0.075];
-    SKY.zenith = [0.004, 0.008, 0.024];
-    SKY.cover = Math.max(SKY.cover, 0.42);          // keep the moon and stars mostly in the clear
+    SKY.dayL = { sun: SKY.sun.slice(), sunCol: SKY.sunCol.slice(), horizon: SKY.horizon.slice(), zenith: SKY.zenith.slice(), ambient: [0.17, 0.22, 0.32] };
+    SKY.nightL = { sun: [Math.cos(mAz) * Math.cos(mEl), Math.sin(mEl), Math.sin(mAz) * Math.cos(mEl)], sunCol: [0.34, 0.42, 0.6],
+      horizon: [0.028, 0.04, 0.075], zenith: [0.004, 0.008, 0.024], ambient: [0.028, 0.038, 0.065] };
+    SKY.nightK = NIGHT ? 1 : 0;
+    SKY.nightTarget = SKY.nightK;
+    SKY.cover = Math.max(SKY.cover, 0.36);          // enough clear sky for the moon and stars either way
+    if (NIGHT) SKY.sun = SKY.nightL.sun.slice();     // smoke self-shadow direction (baked in the fluid pass)
   }
+  // current blended lighting, written into the uniforms every frame
+  SKY.lit = () => {
+    const k = SKY.nightK, s = k * k * (3 - 2 * k), D = SKY.dayL, Nn = SKY.nightL;
+    const m = (a, b) => a.map((v, i) => v + (b[i] - v) * s);
+    // the light swings across the sky from the sun to the moon, and dims through a short dusk in between
+    const sun = m(D.sun, Nn.sun), l = Math.hypot(sun[0], sun[1], sun[2]) || 1;
+    const dusk = 1 - 0.75 * Math.sin(Math.PI * s);
+    return { sun: sun.map((v) => v / l), sunCol: m(D.sunCol, Nn.sunCol).map((v) => v * dusk), horizon: m(D.horizon, Nn.horizon), zenith: m(D.zenith, Nn.zenith), ambient: m(D.ambient, Nn.ambient), k: s };
+  };
   window.SKY = SKY;
   const v3 = (a) => `vec3f(${f(a[0])}, ${f(a[1])}, ${f(a[2])})`;
 
@@ -79,6 +92,11 @@ struct Globals {
   game: vec4f,                   // arena half-size (0 = none), warning count, terrain mesh center xz
   carShadow2: vec4f,             // rival car: x, z, yaw, strength
   pets: array<vec4f, 8>,         // animal blob shadows: x, z, radius, strength
+  sky0: vec4f,                   // sun/moon direction, w = night amount (0 day .. 1 night)
+  sky1: vec4f,                   // sun/moon colour
+  sky2: vec4f,                   // ambient
+  sky3: vec4f,                   // horizon colour
+  sky4: vec4f,                   // zenith colour
 };
 
 // 64 bytes. kind: 0 fire, 1 smoke, 2 spark, 3 debris, 4 dust, 5 flash
@@ -91,13 +109,9 @@ struct Particle {
 
 const LIGHT_COLOR = vec3f(1.0, 0.55, 0.24);
 // Daylight: low afternoon sun gives strong shading across the billows
-const SUN_DIR = ${v3(SKY.sun)};   // random per visit
-const SUN_COLOR = ${v3(SKY.sunCol)};
-const AMBIENT = ${NIGHT ? 'vec3f(0.028, 0.038, 0.065)' : 'vec3f(0.17, 0.22, 0.32)'};
-const NIGHT = ${NIGHT ? 'true' : 'false'};
-const HORIZON = ${v3(SKY.horizon)};
-const ZENITH = ${v3(SKY.zenith)};
-fn sunDir() -> vec3f { return normalize(SUN_DIR); }
+// day/night lighting is live (uniforms), so it can blend smoothly between the two
+fn sunDir() -> vec3f { return normalize(G.sky0.xyz); }
+fn nightK() -> f32 { return G.sky0.w; }
 
 // Normalized temperature -> emission color (deep red -> orange -> yellow -> white-hot)
 fn fireColor(t: f32) -> vec3f {
@@ -1270,14 +1284,12 @@ fn nightSky(dir: vec3f) -> vec3f {
 @fragment fn fs(in: VO) -> @location(0) vec4f {
   let far = G.invViewProj * vec4f(in.ndc, 1.0, 1.0);
   let dir = normalize(far.xyz / far.w - G.camPos);
-  var c = mix(HORIZON, ZENITH, pow(saturate(dir.y), 0.5));
-  c = mix(c, HORIZON * 0.55, saturate(-dir.y * 4.0));
+  var c = mix(G.sky3.xyz, G.sky4.xyz, pow(saturate(dir.y), 0.5));
+  c = mix(c, G.sky3.xyz * 0.55, saturate(-dir.y * 4.0));
   let sd = max(dot(dir, sunDir()), 0.0);
-  if (NIGHT) {
-    c += nightSky(dir);
-  } else {
-    c += SUN_COLOR * (pow(sd, 2000.0) * 40.0 + pow(sd, 60.0) * 0.12 + pow(sd, 6.0) * 0.05);
-  }
+  let nk = nightK();
+  if (nk > 0.0) { c += nightSky(dir) * nk; }
+  if (nk < 1.0) { c += G.sky1.xyz * (pow(sd, 2000.0) * 40.0 + pow(sd, 60.0) * 0.12 + pow(sd, 6.0) * 0.05) * (1.0 - nk); }
 
   // Explosion light scattered in the air
   let count = i32(G.lightCount);
@@ -1474,8 +1486,8 @@ fn marchClouds(ro: vec3f, rd: vec3f, jitter: f32) -> vec4f {
       let multi = exp(-od * CL_SIGMA * 0.2) * 0.35;          // cheap multiple-scattering term
       let powder = 1.0 - exp(-d * 6.0);
       let hf = (p.y - CL_BOT) / (CL_TOP - CL_BOT);
-      let amb = mix(AMBIENT * 1.2, ZENITH * 1.5 + select(vec3f(0.15), vec3f(0.006, 0.008, 0.014), NIGHT), hf);
-      let Ls = SUN_COLOR * (sunT * phase + multi) * mix(0.5, 1.0, powder) * select(1.0, 0.45, NIGHT) + amb;
+      let amb = mix(G.sky2.xyz * 1.2, G.sky4.xyz * 1.5 + mix(vec3f(0.15), vec3f(0.006, 0.008, 0.014), nightK()), hf);
+      let Ls = G.sky1.xyz * (sunT * phase + multi) * mix(0.5, 1.0, powder) * mix(1.0, 0.45, nightK()) + amb;
       let ext = exp(-d * CL_SIGMA * dt);
       L += trans * Ls * (1.0 - ext);
       trans *= ext;
@@ -1485,7 +1497,7 @@ fn marchClouds(ro: vec3f, rd: vec3f, jitter: f32) -> vec4f {
   // Aerial perspective: distant clouds melt into the horizon haze
   let haze = 1.0 - exp(-t0 * 0.000022);
   let a = 1.0 - trans;
-  let col = mix(L, HORIZON * a, haze * 0.7);
+  let col = mix(L, G.sky3.xyz * a, haze * 0.7);
   let fade = 1.0 - haze * 0.3;
   return vec4f(col * fade, a * fade);
 }
@@ -1975,7 +1987,7 @@ fn pebbles(xz: vec2f, cellSize: f32) -> f32 {
 
   // Lighting: sun (with smoke shadows), sky ambient, explosion light
   let ao = mix(1.0, 0.75, saturate(-h * 0.25)) * (1.0 - peb * 0.15);
-  var light = SUN_COLOR * max(dot(N, sunDir()), 0.0) * cloudShadow(p) * skyCloudShadow(p) * printSun + AMBIENT * (0.55 + 0.45 * N.y) * ao;
+  var light = G.sky1.xyz * max(dot(N, sunDir()), 0.0) * cloudShadow(p) * skyCloudShadow(p) * printSun + G.sky2.xyz * (0.55 + 0.45 * N.y) * ao;
   light += explosionLight(p, N, 0.0);
   // turbo pad: just road paint, worn chevrons pointing at the ramp with an edge line
   let pad = padAt(xz);
@@ -1990,7 +2002,7 @@ fn pebbles(xz: vec2f, cellSize: f32) -> f32 {
     let paint = saturate(max(stripe, border)) * wear;
     albedo = mix(albedo, vec3f(0.55, 0.42, 0.08), paint * 0.9);   // yellow traffic paint
   }
-  if (NIGHT) { light += headlight(p, N, G.carShadow) + headlight(p, N, G.carShadow2); }
+  if (nightK() > 0.0) { light += (headlight(p, N, G.carShadow) + headlight(p, N, G.carShadow2)) * nightK(); }
   var c = albedo * light * carShade + padE;
 
   // Water surface: ripples from the wave sim + a little wind chop, sky reflection, sun glint, murky depth
@@ -2016,7 +2028,7 @@ fn pebbles(xz: vec2f, cellSize: f32) -> f32 {
     let fres = (0.02 + 0.98 * pow(1.0 - saturate(dot(Nw, V)), 5.0)) * 0.5 * (1.0 - 0.75 * film);
     let R = reflect(-V, Nw);
     let sunVis = cloudShadow(p) * skyCloudShadow(p);
-    var refl = mix(HORIZON * 0.8, ZENITH * 0.95, pow(saturate(R.y), 0.5));
+    var refl = mix(G.sky3.xyz * 0.8, G.sky4.xyz * 0.95, pow(saturate(R.y), 0.5));
     // reflected clouds: where the reflected ray meets the cloud layer
     if (R.y > 0.04) {
       let cp = p.xz + R.xz * ((CL_BOT - p.y) / R.y);
@@ -2024,9 +2036,9 @@ fn pebbles(xz: vec2f, cellSize: f32) -> f32 {
       refl = mix(refl, mix(vec3f(0.55, 0.56, 0.6), vec3f(1.05, 1.03, 1.0), saturate(R.y * 2.0)) * (0.5 + 0.5 * sunVis), smoothstep(0.05, 0.5, cov) * 0.85);
     }
     // distant hills along the horizon darken the low part of the reflection
-    refl = mix(refl, vec3f(0.12, 0.11, 0.09) * (AMBIENT + SUN_COLOR * 0.3), (1.0 - smoothstep(0.0, 0.07, R.y + (gnoise(vec2f(atan2(R.x, R.z) * 6.0, 0.0)) - 0.5) * 0.04)));
+    refl = mix(refl, vec3f(0.12, 0.11, 0.09) * (G.sky2.xyz + G.sky1.xyz * 0.3), (1.0 - smoothstep(0.0, 0.07, R.y + (gnoise(vec2f(atan2(R.x, R.z) * 6.0, 0.0)) - 0.5) * 0.04)));
     refl += explosionLight(p + R * 2.0, R, 1.0) * 0.4;
-    let glint = pow(saturate(dot(R, sunDir())), 900.0) * 12.0 * SUN_COLOR * sunVis * (1.0 - film);
+    let glint = pow(saturate(dot(R, sunDir())), 900.0) * 12.0 * G.sky1.xyz * sunVis * (1.0 - film);
     // silty brown water: the bottom fades into muddy color with depth
     let murk = exp(-wdepth * vec3f(30.0, 34.0, 40.0));
     let mud = vec3f(0.055, 0.045, 0.03) * light;
@@ -2056,7 +2068,7 @@ fn pebbles(xz: vec2f, cellSize: f32) -> f32 {
 
   // Aerial perspective: distance haze, thicker low down
   let fog = 1.0 - exp(-dist * 0.0007 * (1.0 + 0.3 * exp(-max(p.y, 0.0) * 0.02)));
-  c = mix(c, HORIZON * 0.92, fog);
+  c = mix(c, G.sky3.xyz * 0.92, fog);
   return vec4f(c, 1.0);
 }
 `;
@@ -2214,12 +2226,12 @@ fn wnoise(p: vec2f) -> f32 {   // smooth value noise for the wind gust field
   let Ls = sunDir();
   let sun = bl.b.z;
   let ao = mix(0.35, 1.0, t);
-  let diff = SUN_COLOR * (0.3 + 0.7 * saturate(dot(n, Ls))) * sun * ao + AMBIENT * (0.5 + 0.5 * ao);
-  let trans = SUN_COLOR * pow(saturate(dot(-V, Ls)), 4.0) * 0.7 * t * sun * vec3f(0.8, 1.0, 0.35);
+  let diff = G.sky1.xyz * (0.3 + 0.7 * saturate(dot(n, Ls))) * sun * ao + G.sky2.xyz * (0.5 + 0.5 * ao);
+  let trans = G.sky1.xyz * pow(saturate(dot(-V, Ls)), 4.0) * 0.7 * t * sun * vec3f(0.8, 1.0, 0.35);
   var c = base * (diff + explosionLight(pos, n, 0.6)) + base * trans;
   let dist = length(pos - G.camPos);
   let fog = 1.0 - exp(-dist * 0.0007 * (1.0 + 0.3 * exp(-max(pos.y, 0.0) * 0.02)));
-  c = mix(c, HORIZON * 0.92, fog);
+  c = mix(c, G.sky3.xyz * 0.92, fog);
   var o: VO;
   o.pos = G.viewProj * vec4f(pos, 1.0);
   o.col = c;
@@ -2301,7 +2313,7 @@ struct VO {
   o.info = vec4f(p.kind, p.temp, fade, p.seed);
   o.info2 = vec4f(age, p.size, 0.0, 0.0);
   let n = normalize(G.camPos - p.pos);
-  o.lit = SUN_COLOR * 0.6 + AMBIENT + explosionLightSoft(p.pos, n);
+  o.lit = G.sky1.xyz * 0.6 + G.sky2.xyz + explosionLightSoft(p.pos, n);
   return o;
 }
 
@@ -2334,7 +2346,7 @@ fn shadeParticle(in: VO) -> vec4f {
     let rim = smoothstep(0.35, 0.8, r) * core;
     let tw = smoothstep(0.9, 1.0, fract(seed * 53.1 + age * 5.0));
     let a = core * 0.75 * fade;
-    let col = vec3f(0.07, 0.066, 0.058) * in.lit + HORIZON * 0.08 * rim + SUN_COLOR * 0.04 * tw;
+    let col = vec3f(0.07, 0.066, 0.058) * in.lit + G.sky3.xyz * 0.08 * rim + G.sky1.xyz * 0.04 * tw;
     return vec4f(col * a, a);
   }
   if (kind == 7) { // spray: torn sheet of fine droplets, lit by the scene
@@ -2732,18 +2744,18 @@ struct VO {
     gloss *= 1.0 - grime * 0.8 - chip * 0.5;
   }
   let ndl = max(dot(n, L), 0.0);
-  var c = albedo * (SUN_COLOR * ndl + AMBIENT * (0.6 + 0.4 * n.y));
+  var c = albedo * (G.sky1.xyz * ndl + G.sky2.xyz * (0.6 + 0.4 * n.y));
   c += albedo * explosionLight(in.world, n, 0.0);
   // Clear-coat: sun highlight + sky reflection with Fresnel
   let hv = normalize(L + v);
   let spec = pow(max(dot(n, hv), 0.0), 40.0) * ndl;
   let fres = pow(1.0 - max(dot(n, v), 0.0), 5.0);
   let r = reflect(-v, n);
-  let skyRefl = mix(HORIZON * 0.5, ZENITH, saturate(r.y)) * (0.015 + 0.18 * fres);
-  c += (SUN_COLOR * spec * 0.12 + skyRefl) * gloss;   // satin, not mirror
+  let skyRefl = mix(G.sky3.xyz * 0.5, G.sky4.xyz, saturate(r.y)) * (0.015 + 0.18 * fres);
+  c += (G.sky1.xyz * spec * 0.12 + skyRefl) * gloss;   // satin, not mirror
   if (!glassEmitOff) { c += I.emissive.rgb; }
   let dist = length(in.world - G.camPos);
-  c = mix(c, HORIZON * 0.92, 1.0 - exp(-dist * 0.0007));
+  c = mix(c, G.sky3.xyz * 0.92, 1.0 - exp(-dist * 0.0007));
   return vec4f(c, 1.0);
 }
 `;

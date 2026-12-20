@@ -519,8 +519,8 @@ struct VolOut { @location(0) color: vec4f, @location(1) front: vec4f };
     // soot is darker and slightly blue-grey, with uneven patches; dust is warm and bright
     let soot = mix(vec3f(0.09, 0.088, 0.09), vec3f(0.26, 0.245, 0.23), nz);
     let albedo = mix(soot, vec3f(0.55, 0.46, 0.36), dustFrac);
-    let ambient = AMBIENT * (0.35 + 0.65 * ao) * (0.6 + 0.4 * uvw.y);
-    let scat = albedo * (SUN_COLOR * sunT * phase * mix(0.6, 1.0, powder) + ambient + glow + pointL);
+    let ambient = G.sky2.xyz * (0.35 + 0.65 * ao) * (0.6 + 0.4 * uvw.y);
+    let scat = albedo * (G.sky1.xyz * sunT * phase * mix(0.6, 1.0, powder) + ambient + glow + pointL);
 
     let ext = exp(-sigma * stepLen);
     let Sint = scat * sigma + emis;

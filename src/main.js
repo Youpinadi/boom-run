@@ -255,7 +255,7 @@
   // ---------------------------------------------------------------------------
   // Buffers
   // ---------------------------------------------------------------------------
-  const UNIFORM_FLOATS = 236;
+  const UNIFORM_FLOATS = 256;
   const meshCenter = [0, 0];
   const uniforms = new Float32Array(UNIFORM_FLOATS);
   const uniformBuf = device.createBuffer({
@@ -1984,7 +1984,11 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
     writeUniforms.adapt = (writeUniforms.adapt ?? 1) + (adaptT - (writeUniforms.adapt ?? 1)) * (dt > 0 ? ad : 1);
     if (!isFinite(writeUniforms.adapt)) writeUniforms.adapt = 1;
     window.__adaptDbg = writeUniforms.adapt;
-    u[48] = settings.exposure * writeUniforms.adapt * (window.SKY.night ? 2.1 : 1); u[49] = settings.bloom; u[50] = 0; u[51] = scorches.length;
+    // day <-> night: ease the blend toward the target (about 4 s), then write the blended lighting
+    { const S = window.SKY; const step = (dt > 0 ? Math.min(dt, 0.1) : 0) / 4; S.nightK += Math.max(-step, Math.min(step, S.nightTarget - S.nightK)); }
+    const lit = window.SKY.lit();
+    u.set([...lit.sun, lit.k], 236); u.set([...lit.sunCol, 0], 240); u.set([...lit.ambient, 0], 244); u.set([...lit.horizon, 0], 248); u.set([...lit.zenith, 0], 252);
+    u[48] = settings.exposure * writeUniforms.adapt * (1 + 1.1 * lit.k); u[49] = settings.bloom; u[50] = 0; u[51] = scorches.length;
     active.forEach((l, i) => {
       const o = 52 + i * 4;
       u[o] = l.x; u[o + 1] = l.py; u[o + 2] = l.z; u[o + 3] = l.intensity;
@@ -2540,19 +2544,15 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
   window.addEventListener('keydown', (e) => { if ((e.key === 'n' || e.key === 'N') && !e.ctrlKey && !e.metaKey && !e.repeat && !(e.target instanceof HTMLInputElement)) newWorld(); });
   // Night mode: rebuilds the sky and lighting, so it reloads the page (same terrain)
   const nightBtn = document.getElementById('nightBtn');
-  setIcon(nightBtn.querySelector('.ic'), window.SKY.night ? 'moon' : 'sun');
-  nightBtn.querySelector('.cap').textContent = window.SKY.night ? 'Night' : 'Day';
-  let switchingNight = false;
+  const showNight = () => { setIcon(nightBtn.querySelector('.ic'), window.SKY.night ? 'moon' : 'sun'); nightBtn.querySelector('.cap').textContent = window.SKY.night ? 'Night' : 'Day'; };
+  showNight();
+  // Night mode: the lighting blends live from one to the other over a few seconds (no reload)
   const toggleNight = () => {
-    if (switchingNight) return;
-    switchingNight = true;
-    try { localStorage.setItem('boomrun.night', window.SKY.night ? '0' : '1'); sessionStorage.setItem('boomrun.fadeIn', '1'); } catch (e) { /* storage blocked */ }
-    // fade to black first, then reload in the other mode (the new page fades back in once it renders)
-    const ov = document.getElementById('fadeOverlay');
-    ov.classList.remove('instant', 'slow'); ov.classList.add('on');
-    setTimeout(() => {
-      const u = new URL(location.href); u.searchParams.delete('night'); u.searchParams.set('seed', String(window.TERRAIN.seed)); location.href = u.toString();
-    }, 650);
+    const S = window.SKY;
+    S.night = !S.night;
+    S.nightTarget = S.night ? 1 : 0;
+    try { localStorage.setItem('boomrun.night', S.night ? '1' : '0'); } catch (e) { /* storage blocked */ }
+    showNight();
   };
   nightBtn.addEventListener('click', (e) => { e.stopPropagation(); toggleNight(); });
   window.addEventListener('keydown', (e) => { if ((e.key === 'l' || e.key === 'L') && !e.ctrlKey && !e.metaKey && !e.repeat && !(e.target instanceof HTMLInputElement)) toggleNight(); });
