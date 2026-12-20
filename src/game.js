@@ -3440,8 +3440,9 @@ window.createGame = function createGame(api) {
         part('cyl', [0, ay, z - Math.sign(z) * 0.14], ALONG_Z, [0.04, 0.19, 0.19], dark);
       }
       // fuel tank with straps
-      part('box', [-0.2, 0.24, rz - 0.4], Q_ID, [0.5, 0.16, 0.46], dark);
-      for (const dz of [-0.12, 0.12]) part('box', [-0.2, 0.16, rz - 0.4 + dz], Q_ID, [0.52, 0.012, 0.04], steel);
+      // (between the axles, out of sight from behind: no box hanging between the exhaust tips)
+      part('box', [-0.27, 0.3, 0.15], Q_ID, [0.4, 0.14, 0.5], dark);
+      for (const dz of [-0.14, 0.14]) part('box', [-0.27, 0.225, 0.15 + dz], Q_ID, [0.42, 0.012, 0.04], steel);
       // exhaust: down-pipe, catalytic converter, mid pipe, heat shield, muffler, hangers, tail pipe
       const ex = 0.3, ey = 0.22;
       part('cyl', [ex, ey, fz - 0.45], ALONG_Z, [0.4, 0.07, 0.07], rust);
@@ -3467,7 +3468,7 @@ window.createGame = function createGame(api) {
       }
       // tow hooks
       part('box', [-0.3, 0.3, 1.68], Q_ID, [0.05, 0.05, 0.1], C([0.6, 0.08, 0.05, 0.6]));
-      part('box', [-0.3, 0.28, -1.68], Q_ID, [0.05, 0.05, 0.1], C([0.6, 0.08, 0.05, 0.6]));
+      part('box', [0, 0.3, -1.66], Q_ID, [0.05, 0.05, 0.1], C([0.6, 0.08, 0.05, 0.6]));
       // suspension: hub follows the wheel; A-arms, coil-over, half-shaft
       for (const w of wheels) {
         const sx = Math.sign(w.hard[0]);
