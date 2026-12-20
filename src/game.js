@@ -1688,10 +1688,10 @@ window.createGame = function createGame(api) {
     const rk = hashI(k, 6047);
     let K = { L: 12, W: 6, LW: 10, D: 14, Ld: 24, type: 'kicker' };
     if (rk >= 0.16 && rk < 0.30) K = { L: 16, W: 7, LW: 12, D: 22, Ld: 30, type: 'big' };
-    if ((rk >= 0.30 && rk < 0.50) || k === 1 || k === -1) K = { L: 14, W: 9, LW: 14, D: 16, Ld: 26, type: 'twisted' };
+    if ((rk >= 0.30 && rk < 0.50) || k === 1 || k === -1) K = { L: 16, W: 10, LW: 14, D: 16, Ld: 26, type: 'twisted' };
     if (rk >= 0.50 && rk < 0.64 && Math.abs(k) > 1) K = { L: 12, W: 7, LW: 12, D: 12, Ld: 26, type: 'hip' };
     if (rk >= 0.64 && rk < 0.80 && Math.abs(k) > 1) K = { L: 40, W: 7, LW: 7, D: 0, Ld: 0, type: 'rollers' };
-    if (rk >= 0.80 && Math.abs(k) > 1) K = { L: 15.2, W: 7, LW: 7, D: 0, Ld: 0, type: 'spine' };
+    if (rk >= 0.80 && Math.abs(k) > 1) K = { L: 16, W: 10, LW: 14, D: 16, Ld: 26, type: 'twisted' };
     if (k === 0) K = { L: 16, W: 7, LW: 12, D: 22, Ld: 30, type: 'big' };
     K.LT = K.L;
     K.KT = K.L + K.D + K.Ld;

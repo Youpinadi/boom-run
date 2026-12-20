@@ -397,11 +397,11 @@ fn bigRamp(xz: vec2f) -> Ramp {
     if (kind == 2) { K = Kit(14.0, 3.2, 7.0, 0.3, 0.0, 14.0, 0.0, 0.0, 22.0, 11.0); }     // big air
     if (kind == 3) {
       if (rv < 0.5) { K = Kit(0.0, 1.2, 7.0, 0.0, 0.0, 9.0, 3.0, 0.0, 0.0, 7.0); }      // rollers
-      else { K = Kit(6.5, 2.0, 7.0, 0.0, 0.0, 0.0, 4.0, 0.0, 0.0, 7.0); }               // spine
+      else { K = Kit(15.0, 2.6, 10.0, 0.3, -0.5 * sdF, 12.0, 0.0, 0.0, 22.0, 13.0); }               // spine
     }
     if (kind == 6) {
       if (rv < 0.35) { K = Kit(11.0, 2.4, 7.0, 0.32, 0.0, 10.0, 1.0, sdF, 22.0, 11.0); }   // hip
-      else { K = Kit(13.0, 2.8, 9.0, 0.32, 0.9 * sdF, 12.0, 0.0, 0.0, 22.0, 13.0); }      // twisted
+      else { K = Kit(15.0, 2.6, 10.0, 0.3, 0.5 * sdF, 12.0, 0.0, 0.0, 22.0, 13.0); }      // twisted
     }
     return jumpKit(u + kitLen(K) * 0.5, v, K);
   }
@@ -487,6 +487,11 @@ fn kitLen(K: Kit) -> f32 {
   if (K.LH > 2.5) { return kitLaunchLen(K); }
   return K.L + K.gap + K.Ld;
 }
+// smooth twist cross-section: linear in the middle, flattening to zero slope at the edges
+fn bankProfile(v: f32, W: f32) -> f32 {
+  let s = clamp(v / (W * 0.5), -1.0, 1.0);
+  return W * 0.5 * s * (1.5 - 0.5 * s * s);
+}
 fn jumpKit(u: f32, v0: f32, K: Kit) -> Ramp {
   var out = Ramp(0.0, 0.0, u, 0.0);
   let KT = kitLen(K);
@@ -515,16 +520,17 @@ fn jumpKit(u: f32, v0: f32, K: Kit) -> Ramp {
   let Hh = S * (K.L - Lt * 0.5);
   if (u < K.L) {
     if (u < Lt) { h = S * u * u / (2.0 * Lt); } else { h = S * Lt * 0.5 + S * (u - Lt); }
-    let tw = clamp(K.tw, -1.05, 1.05);
+    let tw = clamp(K.tw, -0.6, 0.6);
     let t = u / K.L;
     // the bank builds up mostly in the last part of the face (t^3), so the car leaves the lip with a
     // clean roll rate instead of being tipped off the side early on
-    if (tw != 0.0) { h += clamp(v, -K.W * 0.5, K.W * 0.5) * tan(tw * t * t * t); }
+    // smooth corkscrew: the bank eases in along the face (smoothstep) with a rounded cross-section
+    if (tw != 0.0) { h += bankProfile(v, K.W) * tan(tw) * 0.67 * smoothstep(0.15, 1.0, t); }
   } else if (u < K.L + K.gap) {
     h = Hh * (1.0 - 0.14 * (u - K.L) / K.gap);
     // carry the twist past the lip and ease it out over the table: no cliff edge along the lip
-    let tw = clamp(K.tw, -1.05, 1.05);
-    if (tw != 0.0) { h += clamp(v, -K.W * 0.5, K.W * 0.5) * tan(tw) * (1.0 - smoothstep(0.0, 9.0, u - K.L)); }
+    let tw = clamp(K.tw, -0.6, 0.6);
+    if (tw != 0.0) { h += bankProfile(v, K.W) * tan(tw) * 0.67 * (1.0 - smoothstep(0.0, 12.0, u - K.L)); }
   } else {
     let t = (u - K.L - K.gap) / K.Ld;
     h = Hh * 0.86 * (1.0 - t) * (1.0 - t);                       // steepest just past the knuckle, flat at the end
@@ -544,7 +550,7 @@ fn roadKit(k: i32) -> Kit {
   var K = Kit(12.0, 2.6, 6.0, 0.32, 0.0, 14.0, 0.0, 0.0, 24.0, 10.0);                         // kicker table
   if (rk >= 0.16 && rk < 0.30) { K = Kit(16.0, 3.6, 7.0, 0.3, 0.0, 22.0, 0.0, 0.0, 30.0, 12.0); }     // big air
   if ((rk >= 0.30 && rk < 0.50) || k == 1 || k == -1) {
-    K = Kit(14.0, 3.0, 9.0, 0.32, 0.9 * sd, 16.0, 0.0, 0.0, 26.0, 14.0);                           // twisted
+    K = Kit(16.0, 2.8, 10.0, 0.3, 0.5 * sd, 16.0, 0.0, 0.0, 26.0, 14.0);                           // twisted
   }
   if (rk >= 0.50 && rk < 0.64 && abs(k) > 1) {
     // hip: the landing bends away from the road (side * travel direction), never across it
@@ -552,7 +558,7 @@ fn roadKit(k: i32) -> Kit {
     K = Kit(12.0, 2.6, 7.0, 0.32, 0.0, 12.0, 1.0, away, 26.0, 12.0);
   }
   if (rk >= 0.64 && rk < 0.80 && abs(k) > 1) { K = Kit(0.0, 1.3, 7.0, 0.0, 0.0, 10.0, 3.0, 0.0, 0.0, 7.0); }      // rollers
-  if (rk >= 0.80 && abs(k) > 1) { K = Kit(7.0, 2.2, 7.0, 0.0, 0.0, 0.0, 4.0, 0.0, 0.0, 7.0); }                    // spine
+  if (rk >= 0.80 && abs(k) > 1) { K = Kit(16.0, 2.8, 10.0, 0.3, -0.5 * sd, 16.0, 0.0, 0.0, 26.0, 14.0); }                    // spine
   if (k == 0) { K = Kit(16.0, 3.6, 7.0, 0.3, 0.0, 22.0, 0.0, 0.0, 30.0, 12.0); }   // a big one just ahead of the start
   return K;
 }
