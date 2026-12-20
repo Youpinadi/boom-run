@@ -1222,6 +1222,46 @@ fn vnoise3(p: vec3f) -> f32 {
   return mix(mix(mix(h3(i), h3(i + vec3f(1, 0, 0)), u.x), mix(h3(i + vec3f(0, 1, 0)), h3(i + vec3f(1, 1, 0)), u.x), u.y),
              mix(mix(h3(i + vec3f(0, 0, 1)), h3(i + vec3f(1, 0, 1)), u.x), mix(h3(i + vec3f(0, 1, 1)), h3(i + vec3f(1, 1, 1)), u.x), u.y), u.z);
 }
+// Moon surface at unit-sphere point n: x = height (crater bowls, rims), y = albedo
+fn moonCraters(n: vec3f, s: f32, density: f32, seed: f32) -> vec2f {
+  let g = n * s; let cc = floor(g); let fc = fract(g) - 0.5;
+  let rr = h3(cc + seed);
+  if (rr < 1.0 - density) { return vec2f(0.0, 0.0); }
+  let off = (vec3f(h3(cc + seed + 1.0), h3(cc + seed + 2.0), h3(cc + seed + 3.0)) - 0.5) * 0.35;
+  let rad = 0.16 + 0.22 * h3(cc + seed + 4.0);
+  let x = length(fc - off) / rad;
+  if (x > 1.6) { return vec2f(0.0, 0.0); }
+  let bowl = -(1.0 - x * x) * step(x, 1.0) * 0.9;
+  let rim = exp(-pow((x - 1.0) / 0.16, 2.0)) * 0.35;
+  let floorFlat = select(0.0, 0.25, x < 0.35 && rad > 0.3);        // big craters get a flat floor
+  let h = (bowl + rim + floorFlat) * rad / s;
+  let bright = exp(-pow((x - 1.0) / 0.35, 2.0)) * 0.12;           // fresh ejecta round the rim
+  return vec2f(h, bright);
+}
+fn moonSurf(n: vec3f) -> vec2f {
+  let p = n * 2.0 + vec3f(3.1, 1.7, 0.4);
+  // maria: large dark smooth basins
+  let mv = vnoise3(p * 1.1) * 0.6 + vnoise3(p * 2.7) * 0.3 + vnoise3(p * 7.0) * 0.1;
+  let maria = smoothstep(0.47, 0.58, mv);
+  var h = -maria * 0.012;
+  var alb = mix(0.92, 0.5, maria);
+  // craters at five scales, fewer in the maria (they are younger, smoother lava plains)
+  // (no scale finer than a few pixels on screen: anything smaller just sparkles)
+  let cs = array<vec3f, 4>(vec3f(2.6, 0.45, 11.0), vec3f(4.5, 0.5, 23.0), vec3f(7.5, 0.45, 37.0), vec3f(11.0, 0.35, 51.0));
+  for (var k = 0; k < 4; k++) {
+    let cr = moonCraters(n, cs[k].x, cs[k].y * (1.0 - maria * 0.55), cs[k].z);
+    h += cr.x;
+    alb += cr.y * (1.0 - f32(k) * 0.2);
+  }
+  // one young crater with long bright rays (like Tycho)
+  let tc = normalize(vec3f(-0.22, -0.48, 0.85));
+  let td = acos(clamp(dot(n, tc), -1.0, 1.0));
+  let ray = pow(vnoise3(normalize(n - tc * dot(n, tc)) * 9.0 + 2.0), 6.0) * 3.0 * exp(-td * 2.2) * step(0.06, td);
+  alb += ray * 0.25 + exp(-td * td * 900.0) * 0.25;
+  h += -exp(-td * td * 2500.0) * 0.012 + exp(-pow((td - 0.035) / 0.01, 2.0)) * 0.005;
+  alb *= 0.93 + 0.14 * vnoise3(n * 22.0);
+  return vec2f(h, saturate(alb));
+}
 fn nightSky(dir: vec3f) -> vec3f {
   var c = vec3f(0.0);
   let up = saturate(dir.y);
@@ -1248,7 +1288,7 @@ fn nightSky(dir: vec3f) -> vec3f {
   // the moon
   let md = sunDir();
   let ang = acos(clamp(dot(dir, md), -1.0, 1.0));
-  let MR = 0.07;                                    // angular radius (drawn larger than life)
+  let MR = 0.085;                                    // angular radius (drawn larger than life)
   if (ang < MR * 1.15) {
     // local disc coords
     let ax = normalize(cross(md, vec3f(0.0, 1.0, 0.0)));
@@ -1257,25 +1297,25 @@ fn nightSky(dir: vec3f) -> vec3f {
     let r2 = dot(uv, uv);
     if (r2 < 1.0) {
       let n = vec3f(uv, sqrt(1.0 - r2));
-      // maria (dark seas) and craters
-      let p = n * 2.2 + vec3f(3.1, 1.7, 0.4);
-      let maria = smoothstep(0.45, 0.62, vnoise3(p * 1.3) * 0.65 + vnoise3(p * 3.1) * 0.35);
-      var crat = 0.0;
-      for (var k = 0; k < 3; k++) {
-        let s = 4.0 + f32(k) * 5.0;
-        let g = n * s; let cc = floor(g); let fc = fract(g) - 0.5;
-        let rr = h3(cc + f32(k) * 17.0);
-        let rad = 0.18 + 0.2 * rr;
-        let dd = length(fc + (vec3f(h3(cc + 1.0), h3(cc + 2.0), h3(cc + 3.0)) - 0.5) * 0.4);
-        crat += (smoothstep(rad, rad * 0.7, dd) * 0.35 - smoothstep(rad * 1.15, rad, dd) * smoothstep(rad * 0.9, rad, dd) * 0.25) * step(0.55, rr);
-      }
-      let albedo = mix(0.95, 0.55, maria) * (1.0 - crat * 0.5) * (0.9 + 0.1 * vnoise3(n * 40.0));
-      // nearly full, lit a little from one side; limb darkening; crisp edge
-      let L = normalize(vec3f(0.35, 0.15, 1.0));
-      let lit = saturate(dot(n, L) * 1.1 + 0.05);
-      let limb = 0.55 + 0.45 * n.z;
-      let edge = 1.0 - smoothstep(0.96, 1.0, r2);
-      c = mix(c, vec3f(1.0, 0.97, 0.9) * albedo * lit * limb * 0.75, edge);
+      // relief from the surface height field: three taps for the slope
+      let e = 0.012;
+      let h0 = moonSurf(n);
+      let tx = normalize(vec3f(uv.x + e, uv.y, sqrt(max(0.0, 1.0 - (uv.x + e) * (uv.x + e) - uv.y * uv.y))));
+      let ty = normalize(vec3f(uv.x, uv.y + e, sqrt(max(0.0, 1.0 - uv.x * uv.x - (uv.y + e) * (uv.y + e)))));
+      let gx = (moonSurf(tx).x - h0.x) / e;
+      let gy = (moonSurf(ty).x - h0.x) / e;
+      let Nn = normalize(n - (vec3f(1.0, 0.0, 0.0) - n * n.x) * gx * 1.6 - (vec3f(0.0, 1.0, 0.0) - n * n.y) * gy * 1.6);
+      // waxing gibbous: the sun comes from the side, so the craters near the terminator cast shadows
+      let L = normalize(vec3f(0.82, 0.22, 0.52));
+      let mu0 = dot(Nn, L);
+      let mu = max(n.z, 0.05);
+      // Lommel-Seeliger (the flat, bright look of the real moon) blended with Lambert for relief
+      let ls = max(mu0, 0.0) / (max(mu0, 0.0) + mu) * 2.0;
+      let lit = mix(ls, max(mu0, 0.0) * 1.6, 0.35) * smoothstep(-0.12, 0.22, dot(n, L));
+      let earthshine = 0.025;
+      let col = mix(vec3f(0.62, 0.6, 0.57), vec3f(1.0, 0.97, 0.91), h0.y);   // grey maria .. bright highlands
+      let edge = 1.0 - smoothstep(0.985, 1.0, r2);
+      c = mix(c, col * h0.y * (lit + earthshine) * 0.42, edge);
     }
   }
   // halo / glow in the haze around it
