@@ -391,10 +391,18 @@ fn bigRamp(xz: vec2f) -> Ramp {
 
   // launch + landing kits, centred on the cell point so they never cross into a neighbour cell
   if (kind == 1 || kind == 2 || kind == 3 || kind == 6) {
-    var K = Kit(12.0, 3.4, 6.0, 0.36, 0.0, 12.0, 1.0, 0.0, 24.0, 9.0);                     // kicker table
-    if (kind == 2) { K = Kit(16.0, 4.6, 7.0, 0.32, 0.0, 14.0, 1.0, 0.0, 24.0, 11.0); }    // big air
-    if (kind == 3) { K = Kit(14.0, 4.0, 7.0, 0.34, 0.0, 8.0, 1.0, 0.0, 30.0, 10.0); }      // step-down
-    if (kind == 6) { K = Kit(16.0, 4.2, 9.5, 0.34, select(-0.95, 0.95, hashI(ci + vec2i(77, 3)) < 0.5), 12.0, 1.0, 0.0, 24.0, 13.0); }   // twisted
+    let sdF = select(-1.0, 1.0, hashI(ci + vec2i(77, 3)) < 0.5);
+    let rv = hashI(ci + vec2i(91, 41));
+    var K = Kit(10.0, 2.2, 6.0, 0.32, 0.0, 10.0, 0.0, 0.0, 20.0, 9.0);                     // kicker table
+    if (kind == 2) { K = Kit(14.0, 3.2, 7.0, 0.3, 0.0, 14.0, 0.0, 0.0, 22.0, 11.0); }     // big air
+    if (kind == 3) {
+      if (rv < 0.5) { K = Kit(0.0, 1.2, 7.0, 0.0, 0.0, 9.0, 3.0, 0.0, 0.0, 7.0); }      // rollers
+      else { K = Kit(6.5, 2.0, 7.0, 0.0, 0.0, 0.0, 4.0, 0.0, 0.0, 7.0); }               // spine
+    }
+    if (kind == 6) {
+      if (rv < 0.35) { K = Kit(11.0, 2.4, 7.0, 0.32, 0.0, 10.0, 1.0, sdF, 22.0, 11.0); }   // hip
+      else { K = Kit(13.0, 2.8, 9.0, 0.32, 0.9 * sdF, 12.0, 0.0, 0.0, 22.0, 13.0); }      // twisted
+    }
     return jumpKit(u + kitLen(K) * 0.5, v, K);
   }
   if (kind == 4) {
@@ -469,12 +477,36 @@ const ROADSIDE_SP = 60.0;
 // little, then a long rounded downslope. Short jumps land on the table, long ones on the downslope;
 // there is no gap to case into. Fields: gap = table length, Ld = downslope length, LW = table width.
 struct Kit { L: f32, H: f32, W: f32, cv: f32, tw: f32, gap: f32, LH: f32, Lb: f32, Ld: f32, LW: f32 };
-fn kitLaunchLen(K: Kit) -> f32 { return K.L; }
-fn kitLen(K: Kit) -> f32 { return K.L + K.gap + K.Ld; }
-fn jumpKit(u: f32, v: f32, K: Kit) -> Ramp {
+// LH = style: 0 kicker/table, 1 hip (the landing bends off to side Lb = +-1), 3 rollers, 4 spine
+fn kitLaunchLen(K: Kit) -> f32 {
+  if (K.LH > 3.5) { return 2.0 * K.L + 1.2; }
+  if (K.LH > 2.5) { return K.gap * 4.0; }
+  return K.L;
+}
+fn kitLen(K: Kit) -> f32 {
+  if (K.LH > 2.5) { return kitLaunchLen(K); }
+  return K.L + K.gap + K.Ld;
+}
+fn jumpKit(u: f32, v0: f32, K: Kit) -> Ramp {
   var out = Ramp(0.0, 0.0, u, 0.0);
   let KT = kitLen(K);
-  if (u <= 0.0 || u >= KT || abs(v) > max(K.W, K.LW) * 0.5 + 6.2) { return out; }
+  if (u <= 0.0 || u >= KT) { return out; }
+  if (K.LH > 3.5) { out = ramp2(u, v0, K.L, K.H, K.W, 0.7, 0.0); return out; }   // spine: up and over, either way
+  if (K.LH > 2.5) {
+    // rollers: a rhythm section of four humps you can pump, double or skim
+    if (abs(v0) > K.W * 0.5 + 6.2) { return out; }
+    let ph = u / K.gap;
+    let bump = sin(3.14159265 * fract(ph));
+    let hb = K.H * (0.8 + 0.4 * hashI(vec2i(i32(floor(ph)), 17))) * bump * bump;
+    out.h = rampSide(hb, v0, K.W);
+    out.mask = step(0.02, out.h);
+    out.lip = (1.0 - smoothstep(0.03, 0.06, abs(fract(ph) - 0.5))) * 0.7;   // a thin stripe along each crest
+    return out;
+  }
+  // hip: past the lip the landing swings off to one side, so you turn in the air to land straight
+  var v = v0;
+  if (K.LH > 0.5 && u > K.L) { let e = u - K.L; v = v0 - K.Lb * e * 0.22; }
+  if (abs(v) > max(K.W, K.LW) * 0.5 + 6.2) { return out; }
   var h = 0.0;
   // face: a curved transition over the first 60%, then straight to the lip, so the car leaves level
   // with the lip instead of being kicked into a backflip (lip slope <= 0.4, ~22 deg)
@@ -508,12 +540,20 @@ fn jumpKit(u: f32, v: f32, K: Kit) -> Ramp {
 // landing, 3 steep launcher (free air). Sides alternate with the slot parity so long kits never overlap.
 fn roadKit(k: i32) -> Kit {
   let rk = hashI(vec2i(k, 6047));
-  var K = Kit(15.0, 4.2, 6.0, 0.36, 0.0, 18.0, 1.0, 0.0, 30.0, 10.0);               // kicker table
-  if (rk >= 0.25 && rk < 0.45) { K = Kit(22.0, 6.2, 7.0, 0.31, 0.0, 28.0, 1.0, 0.0, 40.0, 12.0); }   // big air
-  if (rk >= 0.45 || k == 1 || k == -1) {
-    K = Kit(17.0, 4.6, 9.5, 0.34, select(-0.95, 0.95, hashI(vec2i(k, 6067)) < 0.5), 20.0, 1.0, 0.0, 32.0, 15.0);   // twisted
+  let sd = select(-1.0, 1.0, hashI(vec2i(k, 6067)) < 0.5);
+  var K = Kit(12.0, 2.6, 6.0, 0.32, 0.0, 14.0, 0.0, 0.0, 24.0, 10.0);                         // kicker table
+  if (rk >= 0.16 && rk < 0.30) { K = Kit(16.0, 3.6, 7.0, 0.3, 0.0, 22.0, 0.0, 0.0, 30.0, 12.0); }     // big air
+  if ((rk >= 0.30 && rk < 0.50) || k == 1 || k == -1) {
+    K = Kit(14.0, 3.0, 9.0, 0.32, 0.9 * sd, 16.0, 0.0, 0.0, 26.0, 14.0);                           // twisted
   }
-  if (k == 0) { K = Kit(22.0, 6.2, 7.0, 0.31, 0.0, 28.0, 1.0, 0.0, 40.0, 12.0); }   // a big one just ahead of the start
+  if (rk >= 0.50 && rk < 0.64 && abs(k) > 1) {
+    // hip: the landing bends away from the road (side * travel direction), never across it
+    let away = slotSide(k) * select(-1.0, 1.0, hashI(vec2i(k, 6043)) < 0.75);
+    K = Kit(12.0, 2.6, 7.0, 0.32, 0.0, 12.0, 1.0, away, 26.0, 12.0);
+  }
+  if (rk >= 0.64 && rk < 0.80 && abs(k) > 1) { K = Kit(0.0, 1.3, 7.0, 0.0, 0.0, 10.0, 3.0, 0.0, 0.0, 7.0); }      // rollers
+  if (rk >= 0.80 && abs(k) > 1) { K = Kit(7.0, 2.2, 7.0, 0.0, 0.0, 0.0, 4.0, 0.0, 0.0, 7.0); }                    // spine
+  if (k == 0) { K = Kit(16.0, 3.6, 7.0, 0.3, 0.0, 22.0, 0.0, 0.0, 30.0, 12.0); }   // a big one just ahead of the start
   return K;
 }
 fn slotSide(k: i32) -> f32 { return select(-1.0, 1.0, ((k + i32(TOFF.x)) & 1) == 0); }
