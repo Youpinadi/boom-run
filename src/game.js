@@ -2793,15 +2793,20 @@ window.createGame = function createGame(api) {
     // Missiles (hold F / left mouse / FIRE)
     state.fireCooldown -= dt;
     const wantFire = state.mode === 'playing' && !car.dead && (down('f') || mouseFire || touch.fire);
-    if (wantFire) state.roofHold = 0.9;
+    // one press is enough: it opens the roof and the missile goes as soon as the hatch is open
+    if (wantFire && !state.fireWas) state.fireQueued = true;
+    state.fireWas = wantFire;
+    if (car.dead || state.mode !== 'playing') state.fireQueued = false;
+    if (wantFire || state.fireQueued) state.roofHold = 0.9;
     state.roofHold = (state.roofHold || 0) - dt;
     const roofTarget = state.roofHold > 0 && !car.dead ? 1 : 0;
     const r0 = state.roofOpen || 0;
     state.roofOpen = roofTarget ? Math.min(1, r0 + dt / 0.32) : Math.max(0, r0 - dt / 0.4);
     if (r0 === 0 && state.roofOpen > 0) roofClunk(0.7);
     if (r0 > 0 && state.roofOpen === 0) roofClunk(1);
-    if (wantFire && state.roofOpen >= 1 && state.fireCooldown <= 0) {
+    if ((wantFire || state.fireQueued) && state.roofOpen >= 1 && state.fireCooldown <= 0) {
       state.fireCooldown = 0.28;
+      state.fireQueued = false;
       fireMissile();
     }
     updateMissiles(dt);
