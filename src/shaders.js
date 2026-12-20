@@ -1608,14 +1608,39 @@ fn warp(u: f32) -> f32 {
   return sign(u) * m;
 }
 
+// metres between neighbouring vertices at this point of the mesh (derivative of warp)
+fn warpSpacing(u: f32) -> f32 {
+  let a = abs(u);
+  let du = 2.0 / f32(TER_N);
+  if (a < INNER) { return INNER_HALF / INNER * du; }
+  let t = (a - INNER) / (1.0 - INNER);
+  let k = 5.0;
+  return (OUTER_HALF - INNER_HALF) * k * exp(t * k) / (exp(k) - 1.0) / (1.0 - INNER) * du;
+}
+
 // Sun transmittance through the smoke volume
 
 @vertex fn vsTerrain(@builtin(vertex_index) vi: u32) -> VO {
   // Indexed grid: one vertex per grid point (TER_N+1)^2, shared through the post-transform cache
   let cell = vec2u(vi % (TER_N + 1u), vi / (TER_N + 1u));
   let uv = vec2f(cell) / f32(TER_N) * 2.0 - 1.0;
-  let xz = G.game.zw + vec2f(warp(uv.x), warp(uv.y));
-  let w = vec3f(xz.x, heightAt(xz), xz.y);
+  var xz = G.game.zw + vec2f(warp(uv.x), warp(uv.y));
+  // Far out the vertices are metres apart: snap each one to a fixed world grid as coarse as its
+  // spacing (power of two), so distant terrain and ramps are always sampled at the same spots
+  // instead of swimming as the mesh follows the car
+  let ds = vec2f(warpSpacing(uv.x), warpSpacing(uv.y));
+  let st = exp2(ceil(log2(max(ds, vec2f(1.0)))));
+  xz = select(xz, round(xz / st) * st, ds > vec2f(1.5));
+  var y = heightAt(xz);
+  // ...and blur the ramps to that resolution (a 5-tap box), so a narrow lip can't spike or vanish
+  let dm = max(ds.x, ds.y);
+  if (dm > 1.5) {
+    let f = dm * 0.4;
+    let r0 = rampAt(xz).h;
+    let ra = (r0 + rampAt(xz + vec2f(f, 0.0)).h + rampAt(xz - vec2f(f, 0.0)).h + rampAt(xz + vec2f(0.0, f)).h + rampAt(xz - vec2f(0.0, f)).h) * 0.2;
+    y += ra - r0;
+  }
+  let w = vec3f(xz.x, y, xz.y);
   var o: VO;
   o.pos = G.viewProj * vec4f(w, 1.0);
   o.world = w;
@@ -1661,7 +1686,7 @@ fn pebbles(xz: vec2f, cellSize: f32) -> f32 {
   }
 
   // Normal: terrain shape + procedural micro relief (asphalt stays smooth)
-  var N = terrainNormal(xz, max(0.3, dist * 0.004));
+  var N = terrainNormal(xz, max(0.3, dist * 0.009));   // wider taps far out: no sparkle on distant ramps
   let slope = 1.0 - N.y;
   if (detail > 0.0) {
     let mx = (gnoise(xz * 2.3) - 0.5) * detail;
