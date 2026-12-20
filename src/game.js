@@ -1656,14 +1656,14 @@ window.createGame = function createGame(api) {
     const rk = hashI(k, 6047);
     let K = { L: 15, W: 6, LW: 10, D: 18, Ld: 30, type: 'kicker' };
     if (rk >= 0.25 && rk < 0.45) K = { L: 22, W: 7, LW: 12, D: 28, Ld: 40, type: 'big' };
-    if (rk >= 0.45 || k === 1 || k === -1) K = { L: 15, W: 8.5, LW: 15, D: 20, Ld: 32, type: 'twisted' };
+    if (rk >= 0.45 || k === 1 || k === -1) K = { L: 16, W: 9, LW: 15, D: 20, Ld: 32, type: 'twisted' };
     if (k === 0) K = { L: 22, W: 7, LW: 12, D: 28, Ld: 40, type: 'big' };
     K.LT = K.L;
     K.KT = K.L + K.D + K.Ld;
     return K;
   }
   const slotSide = (k) => (((k + Math.trunc(TR.off[0])) & 1) === 0 ? 1 : -1);
-  const isLoopSlotK = (k) => Math.abs(k) > 2 && hashI(k, 6097) < 0.14;
+  const isLoopSlotK = (k) => false;   // half loops removed
   function kitSlot(k) {
     if (chainOf(k) || isLoopSlotK(k)) return false;
     if (chainOf(k - 1) || chainOf(k + 1)) return false;
@@ -2585,7 +2585,7 @@ window.createGame = function createGame(api) {
   // off upside down and backwards, still rotating, to come down on its wheels. Too slow: it falls off.
   // ---------------------------------------------------------------------------
   const LOOP_R = 6.5, LOOP_W = 5.2, LOOP_T = 0.3;
-  const isLoopSlot = (k) => Math.abs(k) > 2 && !chainOf(k) && hashI(k, 6097) < 0.14;
+  const isLoopSlot = (k) => false;   // half loops removed
   const loopCache = new Map();
   function loopAt(k) {
     if (loopCache.has(k)) return loopCache.get(k);
