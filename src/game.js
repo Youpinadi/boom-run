@@ -1472,7 +1472,9 @@ window.createGame = function createGame(api) {
   // Boost feel: eased screen effect (radial blur, FOV kick) + glowing tail-light and exhaust light trails
   let speedFx = 0;
   const TRAIL_LIFE = 0.45;
-  const TRAIL_PTS = [[0.62 * K, 1.02 * K - COM_Y, -1.47 * K], [-0.62 * K, 1.02 * K - COM_Y, -1.47 * K]];
+  // twin exhaust tips (car-local): the turbo trails and boost flames come out of these
+  const EXH_X = 0.5 * K, EXH_Z = -1.5;
+  const TRAIL_PTS = [[EXH_X, 0.268 * K - COM_Y, (EXH_Z - 0.03) * K], [-EXH_X, 0.268 * K - COM_Y, (EXH_Z - 0.03) * K]];
   const trailHist = [[], []];
   let trailClock = 0;
   function slerpQ(a, b, t) {
@@ -3448,12 +3450,21 @@ window.createGame = function createGame(api) {
       part('box', [ex, ey + 0.07, -0.1], Q_ID, [0.22, 0.012, 1.4], shield);               // heat shield
       part('cyl', [ex, ey + 0.03, rz - 0.1], ALONG_Z, [0.5, 0.17, 0.13], rust);             // muffler (oval), tucked ahead of the bumper
       for (const z of [0.4, rz - 0.3]) part('box', [ex, ey + 0.06, z], Q_ID, [0.03, 0.06, 0.03], rubber);   // hangers
-      // tail pipe rises behind the axle and ends just under the bumper, angled slightly down
-      const tail0 = [ex * K, Y(ey + 0.03), (rz - 0.35) * K], tail1 = [ex * K, Y(0.27), -1.36 * K];
-      link('cyl', tail0, tail1, 0.07 * K, rust);
-      const tipA = [ex * K, Y(0.27), -1.36 * K], tipB = [ex * K, Y(0.26), -1.45 * K];   // ends flush under the bumper
-      link('cyl', tipA, tipB, 0.085 * K, C([0.11, 0.105, 0.1, 0.5]));                           // dull steel tip
-      link('cyl', [tipB[0], tipB[1] + 0.0005, tipB[2] + 0.004 * K], [tipB[0], tipB[1] - 0.0015, tipB[2] - 0.012 * K], 0.07 * K, C([0.006, 0.006, 0.006, 0.0]));   // sooty bore
+      // twin exhaust: the pipe splits behind the muffler into a tail pipe on each side, ending in a pair of
+      // big chrome tips that poke out under the bumper corners (the turbo trails come out of these)
+      const split = [ex * K, Y(ey + 0.03), (rz - 0.38) * K];
+      const tipChrome = C([0.62, 0.62, 0.64, 1.6]), bore = C([0.006, 0.006, 0.006, 0.0]);
+      for (const sx of [1, -1]) {
+        const tx = EXH_X * sx;
+        const bend = [tx, Y(0.24), (rz - 0.62) * K];
+        link('cyl', split, bend, 0.06 * K, rust);                                     // cross-over to this side
+        const tail1 = [tx, Y(0.27), (EXH_Z + 0.12) * K];
+        link('cyl', bend, tail1, 0.065 * K, rust);
+        const tipA = [tx, Y(0.27), (EXH_Z + 0.1) * K], tipB = [tx, Y(0.268), EXH_Z * K];
+        link('cyl', tipA, tipB, 0.11 * K, tipChrome);                                    // polished tip, wider than the pipe
+        link('cyl', [tipB[0], tipB[1], tipB[2] + 0.012 * K], [tipB[0], tipB[1], tipB[2] - 0.004 * K], 0.122 * K, C([0.8, 0.8, 0.82, 2.0]));   // rolled lip
+        link('cyl', [tipB[0], tipB[1], tipB[2] + 0.03 * K], [tipB[0], tipB[1], tipB[2] - 0.006 * K], 0.085 * K, bore);   // sooty bore
+      }
       // tow hooks
       part('box', [-0.3, 0.3, 1.68], Q_ID, [0.05, 0.05, 0.1], C([0.6, 0.08, 0.05, 0.6]));
       part('box', [-0.3, 0.28, -1.68], Q_ID, [0.05, 0.05, 0.1], C([0.6, 0.08, 0.05, 0.6]));
@@ -3480,8 +3491,12 @@ window.createGame = function createGame(api) {
     drawTrails(draws);
     if (car.boosting && !car.dead) {
       const flick = 0.7 + Math.random() * 0.6;
-      draws.push({ key: 'box', m: M.multiply(trs(car.pos, car.q, [1, 1, 1]), trs([0.3 * K, 0.35 * K - COM_Y, -1.75 * K], Q_ID, [0.13, 0.13, 0.4 * flick])),
-        color: [0.2, 0.4, 1, 0], emit: [1.0 * flick, 2.4 * flick, 6 * flick, 0] });
+      // a blue flame out of each tip
+      for (const sx of [1, -1]) {
+        const f2 = flick * (0.85 + Math.random() * 0.3);
+        draws.push({ key: 'box', m: M.multiply(trs(car.pos, car.q, [1, 1, 1]), trs([EXH_X * sx, 0.268 * K - COM_Y, (EXH_Z - 0.06 - 0.18 * f2) * K], Q_ID, [0.09 * K, 0.09 * K, 0.36 * f2 * K])),
+          color: [0.2, 0.4, 1, 0], emit: [1.0 * f2, 2.4 * f2, 6 * f2, 0] });
+      }
     }
 
     // Missiles: body, fins, glowing motor
