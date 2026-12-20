@@ -2,7 +2,7 @@
 // and warning lights. Built once; update() only moves needles and toggles lights.
 (() => {
   const NS = 'http://www.w3.org/2000/svg';
-  const W = 700, H = 232, PAD = 22;   // ~100 between the two dials   // dials end on the bottom edge   // same gap all round the dials
+  const W = 320, H = 246, PAD = 22;   // one centred dial   // ~100 between the two dials   // dials end on the bottom edge   // same gap all round the dials
   const el = (tag, attrs, parent) => {
     const e = document.createElementNS(NS, tag);
     for (const k in attrs) e.setAttribute(k, attrs[k]);
@@ -78,56 +78,54 @@
     return { set: (deg) => { if (cur === null || Math.abs(deg - cur) > 0.05) { cur = deg; n.setAttribute('transform', `rotate(${deg.toFixed(2)} ${cx} ${cy})`); } } };
   }
 
-  // Left: rev counter
-  const tach = dial({ cx: PAD + 138, cy: PAD + 138, R: 132, a0: -122, a1: 122, vmin: 0, vmax: 7, major: 1, minor: 0.5, label: true, red: [6, 7], unit: 'x1000 rpm' });
-  // Right: speedometer
-  const speedo = dial({ cx: W - PAD - 138, cy: PAD + 138, R: 132, a0: -122, a1: 122, vmin: 0, vmax: 220, major: 20, minor: 10, label: true, unit: 'km/h', size: 0.8 });
-
-  // Boost (inside the rev counter) and energy (inside the speedometer): slim arcs along the inner rim
-  const level = (cx, cy, R, label) => {
-    const r = R - 50, a0 = -110, a1 = 110;
-    el('path', { d: arc(cx, cy, r, a0, a1), fill: 'none', stroke: 'rgba(140,170,220,0.16)', 'stroke-width': 5, 'stroke-linecap': 'round' }, svg);
-    const fillP = el('path', { d: arc(cx, cy, r, a0, a0 + 0.1), fill: 'none', stroke: '#6fb8ff', 'stroke-width': 5, 'stroke-linecap': 'round' }, svg);
-    const t = el('text', { x: cx, y: cy + 26, 'text-anchor': 'middle', fill: '#8fa3c8', 'font-size': 10, 'letter-spacing': 2, 'font-family': 'system-ui', 'font-weight': 600 }, svg);
+  // One centred speedometer; boost (left) and energy (right) as slim arcs inside it
+  const CX = W / 2, CY = PAD + 138;
+  const speedo = dial({ cx: CX, cy: CY, R: 132, a0: -122, a1: 122, vmin: 0, vmax: 220, major: 20, minor: 10, label: true, unit: 'km/h', size: 0.8 });
+  const level = (a0, a1, label, lx) => {
+    const r = 132 - 50;
+    el('path', { d: arc(CX, CY, r, a0, a1), fill: 'none', stroke: 'rgba(140,170,220,0.16)', 'stroke-width': 5, 'stroke-linecap': 'round' }, svg);
+    const fillP = el('path', { d: arc(CX, CY, r, a0, a0 + Math.sign(a1 - a0) * 0.1), fill: 'none', stroke: '#6fb8ff', 'stroke-width': 5, 'stroke-linecap': 'round' }, svg);
+    const t = el('text', { x: lx, y: CY + 22, 'text-anchor': 'middle', fill: '#8fa3c8', 'font-size': 9, 'letter-spacing': 1.6, 'font-family': 'system-ui', 'font-weight': 600 }, svg);
     t.textContent = label;
     let cur = -1;
     return { set: (v, color) => { v = Math.min(1, Math.max(0, v));
-      if (Math.abs(v - cur) > 0.002) { cur = v; fillP.setAttribute('d', arc(cx, cy, r, a0, a0 + Math.max(0.1, (a1 - a0) * v))); }
+      if (Math.abs(v - cur) > 0.002) { cur = v; const sw = (a1 - a0) * v; fillP.setAttribute('d', arc(CX, CY, r, a0, a0 + (Math.abs(sw) < 0.1 ? Math.sign(a1 - a0) * 0.1 : sw))); }
       fillP.setAttribute('stroke', color); } };
   };
-  const boostBar = level(PAD + 138, PAD + 138, 132, 'BOOST');
-  const energyBar = level(W - PAD - 138, PAD + 138, 132, 'ENERGY');
+  const boostBar = level(-112, -8, 'BOOST', CX - 50);    // fills upward from the lower left
+  const energyBar = level(112, 8, 'ENERGY', CX + 50);    // fills upward from the lower right
 
-  // Odometer LCD under the speedometer
-  el('rect', { x: W - PAD - 138 - 52, y: 196, width: 104, height: 30, rx: 4, fill: 'rgba(20,60,140,0.45)', stroke: 'rgba(120,175,255,0.5)', 'stroke-width': 0.8 }, svg);
-  const odoL = el('text', { x: W - PAD - 138 - 44, y: 208, fill: '#8fc0ff', 'font-size': 8, 'font-family': 'system-ui', 'letter-spacing': 1 }, svg); odoL.textContent = 'ODO';
-  const odo = el('text', { x: W - PAD - 138 + 44, y: 221, 'text-anchor': 'end', fill: '#bfe0ff', 'font-size': 17, 'font-family': 'ui-monospace, monospace' }, svg);
-  // Gear indicator LCD under the rev counter
-  el('rect', { x: PAD + 138 - 24, y: 196, width: 48, height: 30, rx: 4, fill: 'rgba(20,60,140,0.45)', stroke: 'rgba(120,175,255,0.5)', 'stroke-width': 0.8 }, svg);
-  const gearT = el('text', { x: PAD + 138, y: 219, 'text-anchor': 'middle', fill: '#bfe0ff', 'font-size': 19, 'font-family': 'ui-monospace, monospace' }, svg);
+  // Gear and odometer LCDs side by side under the needle pivot
+  const lcdY = CY + 52;
+  el('rect', { x: CX - 78, y: lcdY, width: 40, height: 28, rx: 4, fill: 'rgba(20,60,140,0.45)', stroke: 'rgba(120,175,255,0.5)', 'stroke-width': 0.8 }, svg);
+  const gearT = el('text', { x: CX - 58, y: lcdY + 21, 'text-anchor': 'middle', fill: '#bfe0ff', 'font-size': 18, 'font-family': 'ui-monospace, monospace' }, svg);
+  el('rect', { x: CX - 32, y: lcdY, width: 104, height: 28, rx: 4, fill: 'rgba(20,60,140,0.45)', stroke: 'rgba(120,175,255,0.5)', 'stroke-width': 0.8 }, svg);
+  const odoL = el('text', { x: CX - 25, y: lcdY + 11, fill: '#8fc0ff', 'font-size': 8, 'font-family': 'system-ui', 'letter-spacing': 1 }, svg); odoL.textContent = 'ODO';
+  const odo = el('text', { x: CX + 66, y: lcdY + 22, 'text-anchor': 'end', fill: '#bfe0ff', 'font-size': 16, 'font-family': 'ui-monospace, monospace' }, svg);
 
-  // Warning lights
+  // Warning lights: a row between the needle pivot and the LCDs
   const lights = {};
   const lamp = (key, x, y, color, draw) => {
     const g = el('g', { opacity: 0.12 }, svg);
     draw(g, x, y, color);
     lights[key] = { g, on: false };
   };
-  lamp('boost', W / 2, 214, '#4fb4ff', (g, x, y, c) => { el('path', { d: `M${x + 4} ${y - 14} l-8 12 h6 l-3 10 l10 -13 h-6 l3 -9 z`, fill: c }, g); });
-  lamp('hand', W / 2 - 40, 170, '#ff3b2a', (g, x, y, c) => {
-    el('circle', { cx: x, cy: y, r: 9, fill: 'none', stroke: c, 'stroke-width': 2 }, g);
-    const t = el('text', { x, y: y + 4.5, 'text-anchor': 'middle', fill: c, 'font-size': 12, 'font-weight': 800, 'font-family': 'system-ui' }, g); t.textContent = '!';
+  const LY = CY + 38;
+  lamp('hand', CX - 56, LY, '#ff3b2a', (g, x, y, c) => {
+    el('circle', { cx: x, cy: y, r: 8, fill: 'none', stroke: c, 'stroke-width': 2 }, g);
+    const t = el('text', { x, y: y + 4, 'text-anchor': 'middle', fill: c, 'font-size': 11, 'font-weight': 800, 'font-family': 'system-ui' }, g); t.textContent = '!';
   });
-  lamp('battery', W / 2 + 40, 170, '#ff3b2a', (g, x, y, c) => {
-    el('rect', { x: x - 10, y: y - 6, width: 20, height: 12, rx: 1.5, fill: 'none', stroke: c, 'stroke-width': 2 }, g);
-    el('path', { d: `M${x - 6} ${y} h4 M${x - 4} ${y - 2} v4 M${x + 2} ${y} h4`, stroke: c, 'stroke-width': 1.6 }, g);
+  lamp('missile', CX - 28, LY, '#ffb020', (g, x, y, c) => {
+    el('path', { d: `M${x - 11} ${y + 3} l13 -7 l7 0 l-4 4 l4 4 l-7 0 z`, fill: c }, g);
   });
-  lamp('missile', W / 2 - 40, 210, '#ffb020', (g, x, y, c) => {
-    el('path', { d: `M${x - 12} ${y + 3} l14 -8 l8 0 l-4 4 l4 4 l-8 0 z`, fill: c }, g);
+  lamp('boost', CX, LY + 2, '#4fb4ff', (g, x, y, c) => { el('path', { d: `M${x + 4} ${y - 12} l-7 10 h5 l-3 9 l9 -12 h-5 l3 -8 z`, fill: c }, g); });
+  lamp('air', CX + 28, LY, '#3ee07a', (g, x, y, c) => {
+    el('path', { d: `M${x - 9} ${y + 5} q9 -18 18 0`, fill: 'none', stroke: c, 'stroke-width': 2.2 }, g);
+    el('circle', { cx: x, cy: y - 2, r: 2.3, fill: c }, g);
   });
-  lamp('air', W / 2 + 40, 210, '#3ee07a', (g, x, y, c) => {
-    el('path', { d: `M${x - 10} ${y + 6} q10 -20 20 0`, fill: 'none', stroke: c, 'stroke-width': 2.4 }, g);
-    el('circle', { cx: x, cy: y - 2, r: 2.5, fill: c }, g);
+  lamp('battery', CX + 56, LY, '#ff3b2a', (g, x, y, c) => {
+    el('rect', { x: x - 9, y: y - 5.5, width: 18, height: 11, rx: 1.5, fill: 'none', stroke: c, 'stroke-width': 2 }, g);
+    el('path', { d: `M${x - 5} ${y} h4 M${x - 3} ${y - 2} v4 M${x + 2} ${y} h4`, stroke: c, 'stroke-width': 1.5 }, g);
   });
   let blink = 0;
   const setLamp = (k, on) => { const l = lights[k]; if (l.on !== on) { l.on = on; l.g.setAttribute('opacity', on ? 1 : 0.12); } };
@@ -145,7 +143,7 @@
       const k = 1 - Math.exp(-dt * 12);
       sm.s += (kmh - sm.s) * k; sm.r += (rpm - sm.r) * (1 - Math.exp(-dt * 9));
       sm.b += (boost - sm.b) * k; sm.e += (energy - sm.e) * (1 - Math.exp(-dt * 6));
-      speedo.set(sm.s); tach.set(sm.r);
+      speedo.set(sm.s);
       boostBar.set(sm.b, boosting ? '#a8dcff' : '#4f9dff');
       energyBar.set(sm.e, sm.e > 0.5 ? '#5fd35f' : sm.e > 0.25 ? '#ffb02e' : '#ff3b2e');
       const o = odoKm.toFixed(1).padStart(6, ' ');

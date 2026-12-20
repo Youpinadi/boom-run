@@ -237,11 +237,11 @@ body.touch #hudBal { width: 220px; top: 52%; }
 
 /* ---------------- Instrument cluster ---------------- */
 #dashSlot { position: absolute; bottom: 0; left: 50%; transform: translateX(-50%);
-  width: min(411px, 48vw); aspect-ratio: 700 / 232; pointer-events: none; opacity: 0.92; }
+  width: min(282px, 44vw); aspect-ratio: 320 / 246; pointer-events: none; opacity: 0.92; }
 #dash { width: 100%; height: 100%; }
 #dash svg { display: block; overflow: visible; }
 #dash { line-height: 0; }
-body.touch #dashSlot { bottom: 0; width: min(290px, 47vw); }
+body.touch #dashSlot { bottom: 0; width: min(200px, 46vw); }
 #dash { position: relative; }
 .dash-keys { position: absolute; left: 12px; bottom: 10px; line-height: 1.7; text-shadow: 0 1px 3px #000; white-space: normal; text-align: left; white-space: nowrap;
   font: 500 clamp(8px, 1.45vw, 11px) system-ui, sans-serif; color: #8fa3c8; letter-spacing: 0.2px; }
