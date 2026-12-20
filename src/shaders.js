@@ -484,17 +484,7 @@ fn roadsideSlot(xz: vec2f, k: i32) -> Ramp {
     if (dot(d, d) > (LT + 4.0) * (LT + 4.0)) { return out; }
     return tableTop(dot(d, t), dot(d, vec2f(t.y, -t.x)), CH_L, CH_H, CH_W, CH_CV, CH_D, CH_LD);
   }
-  if (isSpiralSlot(k)) {
-    let zc = f32(k) * ROADSIDE_SP;
-    let t = normalize(vec2f(roadDX(zc), 1.0));
-    let n = vec2f(t.y, -t.x);
-    let side = select(-1.0, 1.0, hashI(vec2i(k, 6101)) < 0.5);
-    let dir = n * side;
-    let ctr = vec2f(roadX(zc), zc) + dir * SPIRAL_D;
-    // entry on the near end when driving the usual way (+z), so you can peel off into it
-    let cw = select(-1.0, 1.0, (dot(vec2f(dir.y, -dir.x), t) > 0.0) == (hashI(vec2i(k, 6103)) < 0.75));
-    return spiralRamp(xz - ctr, atan2(dir.x, dir.y), cw);
-  }
+  if (isSpiralSlot(k)) { return out; }   // a half loop stands here (a mesh, see game.js)
   if (r0 > 0.5 && abs(k) > 1) { return out; }
   let zc = (f32(k) + (hashI(vec2i(k, 6029)) - 0.5) * 0.3) * ROADSIDE_SP;
   let t = normalize(vec2f(roadDX(zc), 1.0));
