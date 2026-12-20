@@ -3246,8 +3246,12 @@ window.createGame = function createGame(api) {
         hudEl.style.opacity = '';
       }
     }
+    // Enter held anywhere else (on the ground, or after the replay ended): plain slow motion with the
+    // normal chase camera, for as long as it's held
+    const holdSlow = !cine && keys.enter && state.mode === 'playing';
+    if (!cine) bars.classList.toggle('on', holdSlow);
     // slow motion eases in and out
-    const want = cine && cine.landed < 0 ? 0.3 : 1;
+    const want = (cine && cine.landed < 0) || holdSlow ? 0.3 : 1;
     timeK += (want - timeK) * (1 - Math.exp(-(want < timeK ? 10 : 4) * realDt));
   }
 
