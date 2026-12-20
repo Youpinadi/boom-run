@@ -259,6 +259,7 @@ window.createGame = function createGame(api) {
       repairCar();
     }
     if (k === 'f') e.preventDefault();
+    if (k === ' ' && !e.repeat) state.cineReq = state.t;   // Space in the air: slow-motion replay of the jump
   });
   window.addEventListener('keyup', (e) => { keys[e.key.toLowerCase()] = false; });
   window.addEventListener('blur', () => { for (const k in keys) keys[k] = false; });
@@ -320,7 +321,7 @@ window.createGame = function createGame(api) {
 
     ui.querySelectorAll('.t-btn').forEach((b) => {
       const k = b.dataset.k;
-      const on = (e) => { touch[k] = true; b.classList.add('on'); try { b.setPointerCapture(e.pointerId); } catch (_) { /* ignore */ } e.preventDefault(); };
+      const on = (e) => { if (k === 'hand') state.cineReq = state.t; touch[k] = true; b.classList.add('on'); try { b.setPointerCapture(e.pointerId); } catch (_) { /* ignore */ } e.preventDefault(); };
       const off = () => { touch[k] = false; b.classList.remove('on'); };
       b.addEventListener('pointerdown', on);
       b.addEventListener('pointerup', off);
@@ -3217,10 +3218,13 @@ window.createGame = function createGame(api) {
     cineCooldown = Math.max(0, cineCooldown - realDt);
     if (fluidHold && (fluidHold.t -= realDt) <= 0) fluidHold = null;
     if (blastFocus && (blastFocus.t -= realDt) <= 0) blastFocus = null;
-    if (!cine && car.air && state.mode === 'playing' && cineCooldown <= 0 && car.air.t > 0.12 && car.air.t < 0.6) {
+    // Slow motion on demand: Space (or the handbrake button) pressed while airborne. A press just
+    // before takeoff (within 0.25 s) still counts, so tapping it on the lip works too.
+    if (state.cineReq !== undefined && state.t - state.cineReq > 0.25) state.cineReq = undefined;
+    if (!cine && state.cineReq !== undefined && car.air && state.mode === 'playing' && car.air.t > 0.05) {
       const { tRem } = predictAir();
-      const sp = Math.hypot(car.vel[0], car.vel[2]);
-      if (tRem + car.air.t > 1.4 && sp > 10) startCine();
+      state.cineReq = undefined;
+      if (tRem > 0.35) startCine();
     }
     if (cine) {
       cine.t += realDt;
