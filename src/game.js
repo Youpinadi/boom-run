@@ -945,15 +945,18 @@ window.createGame = function createGame(api) {
     // the throttle); letting the wheel come back restores grip. Past ~40 deg of slide the rear grips
     // up again so the drift holds instead of spinning out.
     {
-      const lockIn = Math.abs(car.steer) > 0.8 && contacts >= 2 && speed > 9 && !car.dead;
+      // past ~40 km/h, holding the wheel hard over breaks the rear loose within half a second
+      const lockIn = Math.abs(car.steer) > 0.72 && contacts >= 2 && speed > 11 && !car.dead;
       car.lockT = clamp((car.lockT || 0) + (lockIn ? h : -2.5 * h), 0, 1.4);
       const gasNow = gas ? 1 : 0;
-      const sp01 = clamp((speed - 9) / 14, 0, 1);
-      car.drift = sstepJ(0.3, 1.1, car.lockT) * sp01 * (0.65 + 0.35 * gasNow);
+      const sp01 = clamp((speed - 11) / 9, 0, 1);
       const vf2 = dot(car.vel, fwd), vs2 = dot(car.vel, cross(up, fwd));
       car.beta = speed > 3 ? Math.atan2(Math.abs(vs2), Math.abs(vf2)) : 0;
+      // the looseness backs off as the slide grows past ~30 deg, so it settles into a held drift
+      car.drift = sstepJ(0.12, 0.55, car.lockT) * sp01 * (0.85 + 0.15 * gasNow) * (1 - sstepJ(0.45, 0.8, car.beta))
+        * (1 - 0.6 * sstepJ(22, 30, speed));   // gentler at very high speed, so it doesn't spin
     }
-    const catchRear = sstepJ(0.3, 0.75, car.beta || 0);   // ~17-43 deg, gradual
+    const catchRear = sstepJ(0.4, 0.8, car.beta || 0);   // ~23-46 deg: the rear grips back up so the drift holds
     for (const w of wheels) {
       if (!w.contact) {
         // in the air the wheel keeps spinning (gas spins it up, brake/handbrake stop it, drag slows it)
@@ -986,7 +989,7 @@ window.createGame = function createGame(api) {
       const dr = car.drift || 0;
       const latMu = hand && !w.front ? MU * 0.42
         : w.front ? MU * (1.15 + 0.12 * dr)
-        : MU * Math.max(1.4 - 0.3 * dr, 1.3 * catchRear);
+        : MU * Math.max(1.4 - 0.75 * dr, 1.35 * catchRear);
       const stop = (v, cap) => -Math.sign(v) * Math.min(Math.abs(v) * mw / h, cap);
       let Fl;
       if (hand && !w.front) Fl = stop(vlong, MU * N * 0.9);                       // locked rear wheels
@@ -1015,7 +1018,7 @@ window.createGame = function createGame(api) {
     // Drift yaw limiter: while sliding on full lock the car can't whip round faster than ~1.6 rad/s,
     // so the slide builds and holds smoothly instead of snapping between straight and sideways
     if (contacts >= 2 && (car.drift || 0) > 0.05 && !hand) {
-      const wy = dot(car.angVel, up), lim = 1.6;
+      const wy = dot(car.angVel, up), lim = 1.3;
       if (Math.abs(wy) > lim) car.angVel = sub(car.angVel, scale(up, (wy - Math.sign(wy) * lim) * Math.min(1, 10 * h)));
     }
     // Air drag
@@ -1145,6 +1148,11 @@ window.createGame = function createGame(api) {
       } else if (car.grounded) {
         car.air.landing = 0;
         car.air.xl = car.pos[0]; car.air.zl = car.pos[2];
+        // how it touched down: rear wheels first with the nose a little up counts as a smooth landing too
+        const cw = wheels.filter((w) => w.contact);
+        car.air.rearFirst = cw.length > 0 && cw.every((w) => !w.front) && !shellHit;
+        car.air.touchUp = dot(up, groundNormal(car.pos[0], car.pos[2]));
+        car.air.shell = shellHit;
         if (contacts === 4 || bodyHit) {
           if (!SIM_AI) landJump(dot(up, groundNormal(car.pos[0], car.pos[2])), contacts >= 2 && !shellHit);
           car.air = null;
@@ -1188,8 +1196,15 @@ window.createGame = function createGame(api) {
     if (half) { parts.push('180°'); pts += 70; }
     const tricks = flips + rolls + spins + half;
     if (!parts.length) parts.push(a.t > 1.6 ? 'BIG AIR' : 'AIR');
-    if (tricks && upright > 0.82) { pts = Math.round(pts * 1.25); parts.push('CLEAN'); }
-    if (fourWheels && upright > 0.8 && jumpLen > 4) {
+    // Smooth landing: facing the way you're going, and down on all four wheels together, or on the
+    // two rear wheels first with the nose only slightly up (under ~20 deg)
+    const fw = qRot(car.q, [0, 0, 1]), lv = a.v || car.vel;
+    const fl = Math.hypot(fw[0], fw[2]), vl = Math.hypot(lv[0], lv[2]);
+    const straight = fl > 1e-3 && vl > 2 && (fw[0] * lv[0] + fw[2] * lv[2]) / (fl * vl) > Math.cos(5 * Math.PI / 180);
+    const onWheels = (fourWheels && upright > 0.8) || (a.rearFirst && (a.touchUp ?? 0) > Math.cos(20 * Math.PI / 180) && upright > 0.8);
+    const smooth = straight && onWheels && !a.shell;
+    if (tricks && smooth) pts = Math.round(pts * 1.25);
+    if (onWheels && jumpLen > 4) {
       const jp = Math.round(jumpLen * 10);
       pts += jp;
       parts.unshift(`${jumpLen.toFixed(1)} m JUMP`);
@@ -1203,12 +1218,8 @@ window.createGame = function createGame(api) {
     // Perfect landing: all four wheels down together, level with the ground -> soak up the bounce,
     // bonus points and a short turbo kick
     const bigJump = a.t >= 1.1 || jumpLen >= 15;
-    const fw = qRot(car.q, [0, 0, 1]), lv = a.v || car.vel;
-    // straight: nose within 5 deg of the direction of travel (reverse or sideways isn't perfect)
-    const fl = Math.hypot(fw[0], fw[2]), vl = Math.hypot(lv[0], lv[2]);
-    const straight = fl > 1e-3 && vl > 2 && (fw[0] * lv[0] + fw[2] * lv[2]) / (fl * vl) > Math.cos(5 * Math.PI / 180);
-    if (fourWheels && upright > 0.8 && bigJump && straight) {
-      parts.push('PERFECT LANDING');
+    if (smooth && (bigJump || tricks)) {
+      parts.push('SMOOTH LANDING');
       pts += 150;
       // a perfect landing patches the car up a bit: some health back and the dents ease out
       if (state.health < 100) {
