@@ -826,13 +826,9 @@ fn bakeNearHeight(xz: vec2f) -> vec2f {
 
 // B layout: [nearCenter.xz, farCenter.xz] header, then the near grid, then the far grid.
 // The grids (and the crater map H) follow the player, so the world is unbounded.
-const HDR = 8u;
+const HDR = 4u;
 fn nearCenter() -> vec2f { return vec2f(B[0], B[1]); }
 fn farCenter() -> vec2f { return vec2f(B[2], B[3]); }
-// New-map transition: all heights are pulled toward a reference level (the ground under the car) by
-// B[4] (1 = normal, 0 = flat), so the land can sink flat and the next map can rise out of it
-fn morphK() -> f32 { return B[4]; }
-fn morphH(h: f32) -> f32 { return mix(B[5], h, B[4]); }
 
 fn hmFetch(ix: i32, iz: i32) -> f32 {
   let x = clamp(ix, 0, i32(HM_N) - 1);
@@ -867,8 +863,7 @@ fn sampleGrid(off: u32, n: u32, ext: f32, xz: vec2f) -> f32 {
   let d = B[off + i1.y * n + i1.x];
   return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }
-fn baseHeight(xzw: vec2f) -> f32 { return morphH(baseHeight0(xzw)); }
-fn baseHeight0(xzw: vec2f) -> f32 {
+fn baseHeight(xzw: vec2f) -> f32 {
   let xz = xzw - nearCenter();
   let m = max(abs(xz.x), abs(xz.y));
   let edge = HM_EXT * 0.5;
@@ -881,14 +876,13 @@ fn baseHeight0(xzw: vec2f) -> f32 {
   if (m >= edge - 1.0) { return far; }
   return mix(sampleGrid(HDR, HM_N, HM_EXT, xz), far, smoothstep(edge - 12.0, edge - 1.0, m));
 }
-fn heightAt(xz: vec2f) -> f32 { return baseHeight(xz) + craterDelta(xz) * morphK(); }
+fn heightAt(xz: vec2f) -> f32 { return baseHeight(xz) + craterDelta(xz); }
 // Water surface level baked with the fine grid (-1e4 = no water)
 const WOFF = HDR + HM_N * HM_N + FAR_N * FAR_N;
 fn waterLevelAt(xzw: vec2f) -> f32 {
   let xz = xzw - nearCenter();
   if (max(abs(xz.x), abs(xz.y)) > HM_EXT * 0.5 - 2.0) { return -1e4; }
-  let w = sampleGrid(WOFF, HM_N, HM_EXT, xz);
-  return select(w, morphH(w), w > -1e3);
+  return sampleGrid(WOFF, HM_N, HM_EXT, xz);
 }
 fn terrainNormal(xz: vec2f, e: f32) -> vec3f {
   // 3 taps around the point (triangle), cheaper than 4 central differences and still centered
@@ -1758,7 +1752,7 @@ fn warpSpacing(u: f32) -> f32 {
     let f = dm * 0.4;
     let r0 = rampAt(xz).h;
     let ra = (r0 + rampAt(xz + vec2f(f, 0.0)).h + rampAt(xz - vec2f(f, 0.0)).h + rampAt(xz + vec2f(0.0, f)).h + rampAt(xz - vec2f(0.0, f)).h) * 0.2;
-    y += (ra - r0) * morphK();
+    y += ra - r0;
   }
   let w = vec3f(xz.x, y, xz.y);
   var o: VO;
