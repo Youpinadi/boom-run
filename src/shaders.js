@@ -1896,7 +1896,7 @@ fn pebbles(xz: vec2f, cellSize: f32) -> f32 {
   // distance, only where grass grows) and appends them for an indirect draw; the vertex shader bends
   // them with wind, blasts and the car.
   const GRASS = /* wgsl */ `
-const GRASS_N = 560u;          // grid cells per side
+const GRASS_N = 1088u;         // grid cells per side (~70 m radius; thinned with distance)
 const GRASS_SP = 0.13;         // cell size (m)
 const GRASS_MAX = 240000u;
 struct Blade { a: vec4f, b: vec4f, c: vec4f };   // a: root.xyz, height; b: facing angle, lushness, sun, width; c: burn, flatten, rnd, 0
@@ -1918,8 +1918,10 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   let r3 = hashI(ci + vec2i(91, 13));
   let xz = (cell + vec2f(r1, r2)) * GRASS_SP;
   let dc = length(xz - G.camPos.xz);
-  let keep = mix(1.0, 0.3, smoothstep(10.0, 34.0, dc));
-  if (r3 > keep || dc > GRASS_SP * f32(GRASS_N) * 0.5) { return; }
+  // level of detail: full density close by, then fewer (and wider) blades out to the edge
+  let keep = mix(1.0, 0.3, smoothstep(10.0, 34.0, dc)) * mix(1.0, 0.3, smoothstep(34.0, 68.0, dc));
+  let R = GRASS_SP * f32(GRASS_N) * 0.5;
+  if (r3 > keep || dc > R) { return; }
   let y = heightAt(xz);
   let clip = G.viewProj * vec4f(xz.x, y + 0.6, xz.y, 1.0);
   if (clip.w < 0.05) { return; }
@@ -1954,9 +1956,10 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   // Patches of short, grazed grass and of tall meadow grass (up to ~1.3 m), with a few tall stalks everywhere
   let tallN = smoothstep(0.35, 0.7, gnoise(xz * 0.035 + vec2f(17.0, 61.0)) * 0.75 + gnoise(xz * 0.11 + vec2f(3.0, 9.0)) * 0.25);
   let stalk = select(1.0, 1.35, r5 > 0.94);
-  let hgt = (0.18 + 0.34 * r5 * r5) * mix(0.6, 1.2, gc.y) * (0.5 + 0.5 * smoothstep(0.0, 0.5, gc.x)) * (0.7 + 0.6 * clump)
+  var hgt = (0.18 + 0.34 * r5 * r5) * mix(0.6, 1.2, gc.y) * (0.5 + 0.5 * smoothstep(0.0, 0.5, gc.x)) * (0.7 + 0.6 * clump)
           * mix(0.75, 1.45, tallN) * stalk;
   let width = 0.042 / sqrt(keep) * (0.8 + 0.4 * r1);
+  hgt *= 1.0 - smoothstep(R - 14.0, R - 1.0, dc);   // grow in smoothly at the edge instead of popping
   let idx = atomicAdd(&args[1], 1u);
   if (idx >= GRASS_MAX) { return; }
   blades[idx] = Blade(vec4f(p, hgt), vec4f(r2 * 6.2831853, gc.y, cloudShadow(p) * skyCloudShadow(p), width), vec4f(burn, flat, r4, 0.0));
