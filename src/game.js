@@ -35,7 +35,21 @@ window.createGame = function createGame(api) {
   const P0 = +TR.ph[0].toFixed(5), P1 = +TR.ph[1].toFixed(5), P2 = +TR.ph[2].toFixed(5);
   const roadX = (z) => 140 * Math.sin(z * 0.0021 + P0) + 45 * Math.sin(z * 0.0067 + P1) + 12 * Math.sin(z * 0.019 + P2) - ROAD_X0;
   const roadDX = (z) => 0.294 * Math.cos(z * 0.0021 + P0) + 0.3015 * Math.cos(z * 0.0067 + P1) + 0.228 * Math.cos(z * 0.019 + P2);
-  const roadSD = (x, z) => (x - roadX(z)) / Math.sqrt(1 + roadDX(z) ** 2);
+  // two side roads ~430 m either side (mirror of roadXi / roadDXi in the shaders)
+  const Q1 = +(TR.ph[0] * 1.7 + 1.3).toFixed(5), Q2 = +(TR.ph[1] * 2.3 + 0.7).toFixed(5), Q3 = +(TR.ph[2] * 1.3 + 4.2).toFixed(5), Q4 = +(TR.ph[0] * 0.9 + 2.1).toFixed(5);
+  const roadX1 = (z) => 430 + 95 * Math.sin(z * 0.0026 + Q1) + 30 * Math.sin(z * 0.0081 + Q2) - ROAD_X0;
+  const roadDX1 = (z) => 0.247 * Math.cos(z * 0.0026 + Q1) + 0.243 * Math.cos(z * 0.0081 + Q2);
+  const roadX2 = (z) => -430 + 95 * Math.sin(z * 0.0024 + Q3) + 30 * Math.sin(z * 0.0077 + Q4) - ROAD_X0;
+  const roadDX2 = (z) => 0.228 * Math.cos(z * 0.0024 + Q3) + 0.231 * Math.cos(z * 0.0077 + Q4);
+  const mainRoadSD = (x, z) => (x - roadX(z)) / Math.sqrt(1 + roadDX(z) ** 2);
+  // signed distance across the nearest road
+  const roadSD = (x, z) => {
+    const s0 = mainRoadSD(x, z);
+    if (Math.abs(x - roadX(z)) < 100) return s0;
+    const side = x > roadX(z);
+    const s1 = side ? (x - roadX1(z)) / Math.sqrt(1 + roadDX1(z) ** 2) : (x - roadX2(z)) / Math.sqrt(1 + roadDX2(z) ** 2);
+    return Math.abs(s0) < Math.abs(s1) ? s0 : s1;
+  };
   const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
   const sstepJ = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
 

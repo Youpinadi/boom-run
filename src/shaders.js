@@ -184,12 +184,45 @@ fn roadX(z: f32) -> f32 {
 fn roadDX(z: f32) -> f32 {
   return 0.294 * cos(z * 0.0021 + ${TERRAIN.ph[0].toFixed(5)}) + 0.3015 * cos(z * 0.0067 + ${TERRAIN.ph[1].toFixed(5)}) + 0.228 * cos(z * 0.019 + ${TERRAIN.ph[2].toFixed(5)});
 }
-// Signed distance across the road (good near it, rough far away)
+// Side roads: two more winding roads running roughly alongside the main one, ~430 m to each side
+// (their wiggles are smaller than the spacing, so the three never cross). Ramps stay on the main road.
+fn roadXi(z: f32, i: i32) -> f32 {
+  if (i == 0) { return roadX(z); }
+  if (i == 1) { return 430.0 + 95.0 * sin(z * 0.0026 + ${(TERRAIN.ph[0] * 1.7 + 1.3).toFixed(5)}) + 30.0 * sin(z * 0.0081 + ${(TERRAIN.ph[1] * 2.3 + 0.7).toFixed(5)}) - ROAD_X0; }
+  return -430.0 + 95.0 * sin(z * 0.0024 + ${(TERRAIN.ph[2] * 1.3 + 4.2).toFixed(5)}) + 30.0 * sin(z * 0.0077 + ${(TERRAIN.ph[0] * 0.9 + 2.1).toFixed(5)}) - ROAD_X0;
+}
+fn roadDXi(z: f32, i: i32) -> f32 {
+  if (i == 0) { return roadDX(z); }
+  if (i == 1) { return 0.247 * cos(z * 0.0026 + ${(TERRAIN.ph[0] * 1.7 + 1.3).toFixed(5)}) + 0.243 * cos(z * 0.0081 + ${(TERRAIN.ph[1] * 2.3 + 0.7).toFixed(5)}); }
+  return 0.228 * cos(z * 0.0024 + ${(TERRAIN.ph[2] * 1.3 + 4.2).toFixed(5)}) + 0.231 * cos(z * 0.0077 + ${(TERRAIN.ph[0] * 0.9 + 2.1).toFixed(5)});
+}
+fn nearestRoad(xz: vec2f) -> i32 {
+  let d0 = abs(xz.x - roadX(xz.y));
+  if (d0 < 100.0) { return 0; }
+  return select(2, 1, xz.x > roadX(xz.y));
+}
+// Signed distance across the nearest road (good near it, rough far away)
 fn roadSD(xz: vec2f) -> f32 {
+  let i = nearestRoad(xz);
+  let d = roadDXi(xz.y, i);
+  let sd = (xz.x - roadXi(xz.y, i)) * inverseSqrt(1.0 + d * d);
+  if (i == 0) { return sd; }
+  // between two roads: whichever is closer
+  let d0 = roadDX(xz.y);
+  let s0 = (xz.x - roadX(xz.y)) * inverseSqrt(1.0 + d0 * d0);
+  return select(sd, s0, abs(s0) < abs(sd));
+}
+// Signed distance to the main road only (the ramps line it)
+fn mainRoadSD(xz: vec2f) -> f32 {
   let d = roadDX(xz.y);
   return (xz.x - roadX(xz.y)) * inverseSqrt(1.0 + d * d);
 }
 // Road profile: only the broad hills, so grades stay drivable
+fn roadHeightI(z: f32, i: i32) -> f32 {
+  let c = vec2f(roadXi(z, i), z);
+  let h = (fbm((c + TOFF) * 0.0042 + vec2f(3.1, 7.7), 2) - 0.5) * 36.0 * 0.8;
+  return h * mix(0.45, 1.0, smoothstep(20.0, 80.0, length(c)));
+}
 fn roadHeight(z: f32) -> f32 {
   let c = vec2f(roadX(z), z);
   let h = (fbm((c + TOFF) * 0.0042 + vec2f(3.1, 7.7), 2) - 0.5) * 36.0 * 0.8;
@@ -689,6 +722,7 @@ fn rampAt(xz: vec2f) -> Ramp {
 
 fn baseHeightRaw(xz: vec2f, far: bool) -> f32 {
   let rd = abs(roadSD(xz));
+  let roadNear = select(nearestRoad(xz), 0, abs(mainRoadSD(xz)) <= rd + 0.001);
   // Big rolling hills (~250 m) and medium undulations (~60 m) everywhere: no flat plain, no special origin
   let xo = xz + TOFF;
   var h = (fbm(xo * 0.0042 + vec2f(3.1, 7.7), 4) - 0.5) * 36.0;
@@ -708,7 +742,7 @@ fn baseHeightRaw(xz: vec2f, far: bool) -> f32 {
   }
   // The road: flat across, following its smooth profile; cuts and embankments blend back into the land
   let w = 1.0 - smoothstep(ROAD_HW + 1.2, ROAD_HW + 32.0, rd);   // wide, gentle cuts and embankments
-  if (w > 0.0) { h = mix(h, roadHeight(xz.y), w); }
+  if (w > 0.0) { h = mix(h, roadHeightI(xz.y, roadNear), w); }
   if (!far && rd < ROAD_HW + 1.5) {
     // old road: gentle swells, slight sag in the wheel paths, sunk edges
     let lc = abs(rd - ROAD_HW * 0.5);
