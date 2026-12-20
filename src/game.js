@@ -658,6 +658,31 @@ window.createGame = function createGame(api) {
     // stunt): move the volume to the impact for a few seconds so it still gets a real explosion
     if (!inside) blastFocus = { focus: [x, z], t: 3 };
     explodeBomb({ x, z, radius: api.presets.highExplosive.radius * Math.cbrt(power), power, preset: 'highExplosive' });
+    // driving slowly (or parked): replay the animal's flight in slow motion
+    if (state.mode === 'playing' && !cine && cineCooldown <= 0 && Math.hypot(car.vel[0], car.vel[2]) < 9) {
+      let best = null, bd = 7;
+      for (const p of pets) { const d = Math.hypot(p.pos[0] - x, p.pos[2] - z); if (p.mode === 'tumble' && d < bd) { bd = d; best = p; } }
+      if (best) startPetCine(best, x, z);
+    }
+  }
+  function startPetCine(p, bx, bz) {
+    // film from the side of its flight, a little behind the blast, with a clear line of sight
+    const v = Math.hypot(p.vel[0], p.vel[2]) > 0.5 ? norm([p.vel[0], 0, p.vel[2]]) : norm([p.pos[0] - bx, 0, p.pos[2] - bz]);
+    const side = [v[2], 0, -v[0]];
+    const mid = add(p.pos, scale(v, 4));
+    let eye = null;
+    for (const s of [1, -1]) for (const [d, lift] of [[17, 3], [21, 5], [13, 2]]) {
+      if (eye) break;
+      const ex = mid[0] + side[0] * s * d + v[0] * 4, ez = mid[2] + side[2] * s * d + v[2] * 4;   // ahead of the blast, not in it
+      const e = [ex, Math.max(api.heightAt(ex, ez) + 1.2, p.pos[1]) + lift, ez];
+      let ok = true;
+      for (let i = 1; i < 12 && ok; i++) { const q = add(e, scale(sub(mid, e), i / 12)); if (api.heightAt(q[0], q[2]) > q[1] - 0.3) ok = false; }
+      if (ok) eye = e;
+    }
+    if (!eye) return;
+    cine = { t: 0, eye, target: p.pos.slice(), landed: -1, focus: [(bx + p.pos[0]) / 2, (bz + p.pos[2]) / 2], pet: p };
+    bars.classList.add('on');
+    hudEl.style.opacity = '0';
   }
 
   function whoosh() {
@@ -3178,8 +3203,12 @@ window.createGame = function createGame(api) {
     }
     if (cine) {
       cine.t += realDt;
-      if (!car.air && cine.landed < 0) cine.landed = cine.t;
-      const ending = (cine.landed >= 0 && cine.t - cine.landed > 0.5) || cine.t > 6 || state.mode !== 'playing';
+      if (cine.pet) {
+        const p = cine.pet;
+        if (cine.landed < 0 && cine.t > 0.3 && (p.bounces >= 1 || p.mode !== 'tumble')) cine.landed = cine.t;
+      } else if (!car.air && cine.landed < 0) cine.landed = cine.t;
+      const ending = (cine.landed >= 0 && cine.t - cine.landed > (cine.pet ? 0.9 : 0.5)) || cine.t > (cine.pet ? 4.5 : 6) || state.mode !== 'playing'
+        || (cine.pet && !pets.includes(cine.pet));
       if (ending) {
         car.camEye = cine.eye.slice(); car.camTarget = cine.target.slice();   // chase cam blends back from here
         fluidHold = { focus: cine.focus, t: 2.5 };   // keep the smoke where it is a bit longer
@@ -3198,9 +3227,10 @@ window.createGame = function createGame(api) {
     updateCine(dt);
     if (window.__camOverride) return window.__camOverride(car);   // debug: inspect the car from any angle
     if (cine) {
-      cine.target = cine.target.map((v, i) => v + (car.pos[i] - v) * (1 - Math.exp(-12 * dt)));
-      // gentle dolly toward the car while it flies past
-      const toCar = sub(car.pos, cine.eye);
+      const subj = cine.pet ? cine.pet.pos : car.pos;
+      cine.target = cine.target.map((v, i) => v + (subj[i] - v) * (1 - Math.exp(-12 * dt)));
+      // gentle dolly toward the subject while it flies past
+      const toCar = sub(subj, cine.eye);
       cine.eye = add(cine.eye, scale(toCar, 0.04 * dt));
       return { eye: cine.eye.slice(), target: cine.target.slice() };
     }
