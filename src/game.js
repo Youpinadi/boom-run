@@ -1665,7 +1665,7 @@ window.createGame = function createGame(api) {
       const u = ((x - cx) * tx + (z - cz) * tz) / PAD_LEN, v = ((x - cx) * tz - (z - cz) * tx) / PAD_W;
       return Math.abs(u) <= 0.5 && Math.abs(v) <= 0.5 ? [tx, tz] : null;
     }
-    if (hashI(k, 6011) > 0.8 && Math.abs(k) > 1) return null;
+    if (hashI(k, 6011) > 0.5 && Math.abs(k) > 1) return null;
     if (k !== 0 && hashI(k, 6071) > 0.5) return null;
     const rk = hashI(k, 6047);
     const twisted = rk > 0.48 || k === 1 || k === -1;
@@ -1675,10 +1675,9 @@ window.createGame = function createGame(api) {
     const nx = tz, nz = -tx;
     let side = hashI(k, 6037) < 0.5 ? 1 : -1, fwd = hashI(k, 6043) < 0.62 ? 1 : -1;
     let L = 9, W = 5;
-    if (rk < 0.62) { L = 5; W = 3.8; }
     if (rk < 0.42) { L = 11; W = 6; }
     if (rk < 0.2) { L = 14; W = 6.5; }
-    if (twisted) { L = 11; W = 6; }
+    if (twisted) { L = 12; W = 6.5; }
     if (k === 0) { L = 14; W = 6.5; fwd = 1; side = 1; }
     const off = ROAD_HW + W * 0.5 + 5.0 + 2 * hashI(k, 6053);
     let dx = tx * fwd + nx * side * 0.14, dz = tz * fwd + nz * side * 0.14; const dl = Math.hypot(dx, dz); dx *= fwd / dl; dz *= fwd / dl;
@@ -2121,7 +2120,7 @@ window.createGame = function createGame(api) {
       const nx = tz, nz = -tx, LT = 10 + 3.5 + 24, off = ROAD_HW + 3.5 + 5.6;
       return { ox: roadX(zc) + nx * ch.side * off - tx * LT * 0.5, oz: zc + nz * ch.side * off - tz * LT * 0.5, dx: tx, dz: tz, LT, chain: true };
     }
-    if (hashI(k, 6011) > 0.8 && Math.abs(k) > 1) return null;
+    if (hashI(k, 6011) > 0.5 && Math.abs(k) > 1) return null;
     const rk = hashI(k, 6047);
     const twisted = rk > 0.48 || k === 1 || k === -1;
     const zc = (k + (hashI(k, 6029) - 0.5) * 0.3) * SP;
@@ -2129,10 +2128,9 @@ window.createGame = function createGame(api) {
     const nx = tz, nz = -tx;
     let side = hashI(k, 6037) < 0.5 ? 1 : -1, fwd = hashI(k, 6043) < 0.62 ? 1 : -1;
     let L = 9, W = 5;
-    if (rk < 0.62) { L = 5; W = 3.8; }
     if (rk < 0.42) { L = 11; W = 6; }
     if (rk < 0.2) { L = 14; W = 6.5; }
-    if (twisted) { L = 11; W = 6; }
+    if (twisted) { L = 12; W = 6.5; }
     if (k === 0) { L = 14; W = 6.5; fwd = 1; side = 1; }
     if (L < 9) return null;                                   // small kickers: not worth a detour
     const off = ROAD_HW + W * 0.5 + 5.0 + 2 * hashI(k, 6053);
