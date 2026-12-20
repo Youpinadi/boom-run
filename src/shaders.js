@@ -376,8 +376,7 @@ fn bigRamp(xz: vec2f) -> Ramp {
   var kind = 0;
   if (r0 < 0.92) { kind = 5; }   // banked curve
   if (r0 < 0.84) { kind = 4; }   // quarter-pipe
-  if (r0 < 0.74) { kind = 7; }   // spiral: a half-circle that climbs and twists into a corkscrew launch
-  if (r0 < 0.62) { kind = 6; }   // twisted ramp
+  if (r0 < 0.74) { kind = 6; }   // twisted ramp
   if (r0 < 0.38) { kind = 1; }   // kicker
   if (r0 < 0.28) { kind = 2; }   // big ramp
   if (r0 < 0.16) { kind = 3; }   // gap jump
@@ -397,7 +396,7 @@ fn bigRamp(xz: vec2f) -> Ramp {
     var K = Kit(12.0, 3.4, 6.0, 0.36, 0.0, 12.0, 1.0, 0.0, 24.0, 9.0);                     // kicker table
     if (kind == 2) { K = Kit(16.0, 4.6, 7.0, 0.32, 0.0, 14.0, 1.0, 0.0, 24.0, 11.0); }    // big air
     if (kind == 3) { K = Kit(14.0, 4.0, 7.0, 0.34, 0.0, 8.0, 1.0, 0.0, 30.0, 10.0); }      // step-down
-    if (kind == 6) { K = Kit(13.0, 3.4, 7.0, 0.34, select(-0.75, 0.75, hashI(ci + vec2i(77, 3)) < 0.5), 12.0, 1.0, 0.0, 24.0, 13.0); }   // twisted
+    if (kind == 6) { K = Kit(14.0, 3.6, 8.5, 0.34, select(-0.75, 0.75, hashI(ci + vec2i(77, 3)) < 0.5), 12.0, 1.0, 0.0, 24.0, 13.0); }   // twisted
     return jumpKit(u + kitLen(K) * 0.5, v, K);
   }
   if (kind == 4) {
@@ -415,7 +414,6 @@ fn bigRamp(xz: vec2f) -> Ramp {
     out.lip = smoothstep(Uq - 0.6, Uq - 0.2, u) * (1.0 - step(Uq + 0.6, u));
     return out;
   }
-  if (kind == 7) { return halfPipe(u + HP_LEN * 0.5, v, select(-1.0, 1.0, hashI(ci + vec2i(61, 29)) < 0.5)); }   // twisted half-pipe
   // kind 5: banked curve, an arc whose surface rises toward the outside (carve around it)
   let Ra = 17.0;
   let Wb = 7.5;
@@ -517,7 +515,9 @@ fn jumpKit(u: f32, v: f32, K: Kit) -> Ramp {
     if (u < Lt) { h = S * u * u / (2.0 * Lt); } else { h = S * Lt * 0.5 + S * (u - Lt); }
     let tw = clamp(K.tw, -0.42, 0.42);
     let t = u / K.L;
-    if (tw != 0.0) { h += v * tan(tw * t * t) * smoothstep(0.0, 0.25, t); }
+    // the bank builds up mostly in the last part of the face (t^3), so the car leaves the lip with a
+    // clean roll rate instead of being tipped off the side early on
+    if (tw != 0.0) { h += clamp(v, -K.W * 0.5, K.W * 0.5) * tan(tw * t * t * t); }
   } else if (u < K.L + K.gap) {
     h = Hh * (1.0 - 0.14 * (u - K.L) / K.gap);
   } else {
@@ -537,10 +537,9 @@ fn roadKit(k: i32) -> Kit {
   let rk = hashI(vec2i(k, 6047));
   var K = Kit(15.0, 4.2, 6.0, 0.36, 0.0, 18.0, 1.0, 0.0, 30.0, 10.0);               // kicker table
   if (rk >= 0.25 && rk < 0.45) { K = Kit(22.0, 6.2, 7.0, 0.31, 0.0, 28.0, 1.0, 0.0, 40.0, 12.0); }   // big air
-  if ((rk >= 0.45 && rk < 0.75) || k == 1 || k == -1) {
-    K = Kit(15.0, 4.0, 6.5, 0.34, select(-0.75, 0.75, hashI(vec2i(k, 6067)) < 0.5), 20.0, 1.0, 0.0, 32.0, 15.0);   // twisted
+  if (rk >= 0.45 || k == 1 || k == -1) {
+    K = Kit(15.0, 4.0, 8.5, 0.34, select(-0.75, 0.75, hashI(vec2i(k, 6067)) < 0.5), 20.0, 1.0, 0.0, 32.0, 15.0);   // twisted
   }
-  if (rk >= 0.75 && abs(k) > 1) { K = Kit(-1.0, 0.0, 32.0, 0.0, select(-1.0, 1.0, hashI(vec2i(k, 6067)) < 0.5), 0.0, 0.0, 0.0, 0.0, 32.0); }   // twisted half-pipe
   if (k == 0) { K = Kit(22.0, 6.2, 7.0, 0.31, 0.0, 28.0, 1.0, 0.0, 40.0, 12.0); }   // a big one just ahead of the start
   return K;
 }

@@ -1298,14 +1298,14 @@ window.createGame = function createGame(api) {
     const scrLp = ctx.createBiquadFilter(); scrLp.type = 'lowpass'; scrLp.frequency.value = 4200;
     scrG.connect(scrLp).connect(ctx.destination);
     white.start(); jit.start();
-    // TURBO, sci-fi drive: a plasma drone (detuned saws + sub through a resonant filter that wobbles),
-    // a shimmering FM ring on top, and a soft air rush, all following the spool
-    const pd1 = mk('sawtooth'), pd2 = mk('sawtooth'), pdSub = mk('square');
+    // TURBO: a smooth, airy rush. Mostly filtered air, a warm soft tone that glides up with the
+    // spool and a faint clean turbine whistle on top; no resonance, wobble or buzz
+    const pd1 = mk('sine'), pd2 = mk('triangle'), pdSub = mk('sine');
     pd1.frequency.value = 110; pd2.frequency.value = 110.9; pdSub.frequency.value = 55;
     const pdMix = ctx.createGain(); pdMix.gain.value = 1;
     const subG = ctx.createGain(); subG.gain.value = 0.5;
     pd1.connect(pdMix); pd2.connect(pdMix); pdSub.connect(subG).connect(pdMix);
-    const pdF = ctx.createBiquadFilter(); pdF.type = 'lowpass'; pdF.Q.value = 9; pdF.frequency.value = 400;
+    const pdF = ctx.createBiquadFilter(); pdF.type = 'lowpass'; pdF.Q.value = 0.5; pdF.frequency.value = 400;
     const wob = mk('sine'); wob.frequency.value = 5.5;
     const wobG = ctx.createGain(); wobG.gain.value = 0;
     wob.connect(wobG).connect(pdF.frequency);
@@ -1317,15 +1317,15 @@ window.createGame = function createGame(api) {
     ringMod.connect(ringDepth).connect(ring.frequency);
     const ringG = ctx.createGain(); ringG.gain.value = 0;
     ring.connect(ringG);
-    const hissBp = ctx.createBiquadFilter(); hissBp.type = 'bandpass'; hissBp.frequency.value = 2500; hissBp.Q.value = 1.4;
+    const hissBp = ctx.createBiquadFilter(); hissBp.type = 'bandpass'; hissBp.frequency.value = 1500; hissBp.Q.value = 0.55;
     const hissG = ctx.createGain(); hissG.gain.value = 0;
     white.connect(hissBp).connect(hissG);
     const roarG = ctx.createGain(); roarG.gain.value = 0;   // (kept for the API; the drone covers the low end)
     // a short stereo echo gives it space
     const tOut = ctx.createGain(); tOut.gain.value = 1;
-    const tLp = ctx.createBiquadFilter(); tLp.type = 'lowpass'; tLp.frequency.value = 9000;
+    const tLp = ctx.createBiquadFilter(); tLp.type = 'lowpass'; tLp.frequency.value = 5000;
     const dl = ctx.createDelay(0.5); dl.delayTime.value = 0.11;
-    const dlG = ctx.createGain(); dlG.gain.value = 0.28;
+    const dlG = ctx.createGain(); dlG.gain.value = 0.14;
     const dlPan = ctx.createStereoPanner(); dlPan.pan.value = 0.5;
     twG.connect(tLp); ringG.connect(tLp); hissG.connect(tLp);
     tLp.connect(tOut).connect(ctx.destination);
@@ -1357,48 +1357,40 @@ window.createGame = function createGame(api) {
     g2.gain.exponentialRampToValueAtTime(1.0, t0 + 0.29); g2.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.34);
     n2.connect(lp).connect(g2).connect(out); n2.start(t0);
   }
-  // Engage: a rising charge-up "vwoom" plus a short bright zap
+  // Engage: a soft swelling whoosh with a gentle upward glide
   function boostEngage() {
     const ctx = engine.ctx, t = ctx.currentTime;
-    const o = ctx.createOscillator(); o.type = 'sawtooth';
-    o.frequency.setValueAtTime(90, t); o.frequency.exponentialRampToValueAtTime(900, t + 0.28);
-    const f = ctx.createBiquadFilter(); f.type = 'lowpass'; f.Q.value = 12;
-    f.frequency.setValueAtTime(300, t); f.frequency.exponentialRampToValueAtTime(5000, t + 0.25); f.frequency.exponentialRampToValueAtTime(900, t + 0.5);
+    const src = ctx.createBufferSource(); src.buffer = engine.white.buffer;
+    const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.Q.value = 0.7;
+    bp.frequency.setValueAtTime(400, t); bp.frequency.exponentialRampToValueAtTime(2200, t + 0.45);
+    const ng = ctx.createGain();
+    ng.gain.setValueAtTime(0.0001, t); ng.gain.linearRampToValueAtTime(0.05, t + 0.25); ng.gain.exponentialRampToValueAtTime(0.0001, t + 0.8);
+    src.connect(bp).connect(ng).connect(ctx.destination);
+    const o = ctx.createOscillator(); o.type = 'sine';
+    o.frequency.setValueAtTime(220, t); o.frequency.exponentialRampToValueAtTime(440, t + 0.5);
     const g = ctx.createGain();
-    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.07, t + 0.05); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.55);
-    o.connect(f).connect(g).connect(ctx.destination);
-    const z = ctx.createOscillator(); z.type = 'sine';
-    z.frequency.setValueAtTime(2400, t + 0.2); z.frequency.exponentialRampToValueAtTime(5200, t + 0.32);
-    const zg = ctx.createGain();
-    zg.gain.setValueAtTime(0.0001, t + 0.2); zg.gain.exponentialRampToValueAtTime(0.025, t + 0.23); zg.gain.exponentialRampToValueAtTime(0.0001, t + 0.45);
-    z.connect(zg).connect(ctx.destination);
-    o.start(t); o.stop(t + 0.6); z.start(t + 0.2); z.stop(t + 0.5);
+    g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(0.025, t + 0.15); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.7);
+    o.connect(g).connect(ctx.destination);
+    src.start(t); src.stop(t + 0.85); o.start(t); o.stop(t + 0.75);
   }
-  // Release: a falling "power-down" sweep with a soft vented-air tail (replaces the blow-off valve)
+  // Release: a soft exhale, a little air easing out and the tone gliding back down
   function blowOff(pressure) {
     const ctx = engine.ctx, t = ctx.currentTime;
-    const peak = 0.06 * (0.5 + 0.5 * pressure);
-    const o = ctx.createOscillator(); o.type = 'sawtooth';
-    o.frequency.setValueAtTime(420, t); o.frequency.exponentialRampToValueAtTime(45, t + 0.7);
-    const o2 = ctx.createOscillator(); o2.type = 'sine';
-    o2.frequency.setValueAtTime(2600, t); o2.frequency.exponentialRampToValueAtTime(300, t + 0.55);
-    const f = ctx.createBiquadFilter(); f.type = 'lowpass'; f.Q.value = 10;
-    f.frequency.setValueAtTime(3200, t); f.frequency.exponentialRampToValueAtTime(160, t + 0.7);
-    const g = ctx.createGain();
-    g.gain.setValueAtTime(peak, t); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.75);
-    const g2 = ctx.createGain();
-    g2.gain.setValueAtTime(peak * 0.25, t); g2.gain.exponentialRampToValueAtTime(0.0001, t + 0.5);
-    o.connect(f).connect(g); o2.connect(g2);
+    const peak = 0.035 * (0.5 + 0.5 * pressure);
     const src = ctx.createBufferSource(); src.buffer = engine.white.buffer;
-    const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.Q.value = 0.8;
-    bp.frequency.setValueAtTime(3500, t); bp.frequency.exponentialRampToValueAtTime(900, t + 0.5);
+    const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.Q.value = 0.5;
+    lp.frequency.setValueAtTime(2400, t); lp.frequency.exponentialRampToValueAtTime(400, t + 0.6);
     const ng = ctx.createGain();
-    ng.gain.setValueAtTime(0.0001, t); ng.gain.linearRampToValueAtTime(peak * 0.7, t + 0.01); ng.gain.exponentialRampToValueAtTime(0.0001, t + 0.5);
-    src.connect(bp).connect(ng);
-    const pn = ctx.createStereoPanner(); pn.pan.value = rand(-0.15, 0.15);
-    g.connect(pn); g2.connect(pn); ng.connect(pn); pn.connect(ctx.destination);
-    o.start(t); o.stop(t + 0.8); o2.start(t); o2.stop(t + 0.6);
-    src.start(t, Math.random() * 0.5); src.stop(t + 0.55);
+    ng.gain.setValueAtTime(0.0001, t); ng.gain.linearRampToValueAtTime(peak, t + 0.04); ng.gain.exponentialRampToValueAtTime(0.0001, t + 0.65);
+    src.connect(lp).connect(ng);
+    const o = ctx.createOscillator(); o.type = 'sine';
+    o.frequency.setValueAtTime(420, t); o.frequency.exponentialRampToValueAtTime(180, t + 0.5);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(peak * 0.5, t); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.5);
+    o.connect(g);
+    const pn = ctx.createStereoPanner(); pn.pan.value = rand(-0.1, 0.1);
+    ng.connect(pn); g.connect(pn); pn.connect(ctx.destination);
+    src.start(t, Math.random() * 0.5); src.stop(t + 0.7); o.start(t); o.stop(t + 0.55);
   }
 
   // Boost feel: eased screen effect (radial blur, FOV kick) + glowing tail-light and exhaust light trails
@@ -1664,8 +1656,7 @@ window.createGame = function createGame(api) {
     const rk = hashI(k, 6047);
     let K = { L: 15, W: 6, LW: 10, D: 18, Ld: 30, type: 'kicker' };
     if (rk >= 0.25 && rk < 0.45) K = { L: 22, W: 7, LW: 12, D: 28, Ld: 40, type: 'big' };
-    if ((rk >= 0.45 && rk < 0.75) || k === 1 || k === -1) K = { L: 15, W: 6.5, LW: 15, D: 20, Ld: 32, type: 'twisted' };
-    if (rk >= 0.75 && Math.abs(k) > 1) K = { L: -1, W: 32, LW: 32, D: 0, Ld: 0, type: 'halfpipe' };
+    if (rk >= 0.45 || k === 1 || k === -1) K = { L: 15, W: 8.5, LW: 15, D: 20, Ld: 32, type: 'twisted' };
     if (k === 0) K = { L: 22, W: 7, LW: 12, D: 28, Ld: 40, type: 'big' };
     K.LT = K.L < 0 ? 72 : K.L;
     K.KT = K.L < 0 ? 72 : K.L + K.D + K.Ld;
@@ -1812,19 +1803,18 @@ window.createGame = function createGame(api) {
     const dtA = 1 / 60;
     engine.spool += ((boosting ? 1 : 0) - engine.spool) * Math.min(1, dtA * (boosting ? 2.2 : 3.5));
     const sp2 = engine.spool;
-    const base = 70 + sp2 * 90 + rev * 25;
-    engine.tw1.frequency.setTargetAtTime(base, t, 0.06);
-    engine.tw2.frequency.setTargetAtTime(base * 1.008 + 0.7, t, 0.06);
-    engine.pdSub.frequency.setTargetAtTime(base * 0.5, t, 0.06);
-    const cut = 260 + sp2 * sp2 * 2600 + rev * 300;
-    engine.pdF.frequency.setTargetAtTime(cut, t, 0.05);
-    engine.wobG.gain.setTargetAtTime(cut * 0.35 * sp2, t, 0.1);
-    engine.twG.gain.setTargetAtTime(on ? sp2 * 0.05 : 0, t, 0.05);
-    engine.ring.frequency.setTargetAtTime(1500 + sp2 * 1700 + rev * 300, t, 0.08);
-    engine.ringDepth.gain.setTargetAtTime(120 + sp2 * 260, t, 0.1);
-    engine.ringG.gain.setTargetAtTime(on ? sp2 * sp2 * 0.012 : 0, t, 0.06);
-    engine.hissBp.frequency.setTargetAtTime(1800 + sp2 * 2600, t, 0.05);
-    engine.hissG.gain.setTargetAtTime(on ? sp2 * 0.03 : 0, t, 0.05);
+    const base = 150 + sp2 * 110 + rev * 30;                       // warm tone gliding up with the spool
+    engine.tw1.frequency.setTargetAtTime(base, t, 0.12);
+    engine.tw2.frequency.setTargetAtTime(base * 1.5, t, 0.12);       // a fifth above: consonant, not buzzy
+    engine.pdSub.frequency.setTargetAtTime(base * 0.5, t, 0.12);
+    engine.pdF.frequency.setTargetAtTime(700 + sp2 * 700, t, 0.1);
+    engine.wobG.gain.setTargetAtTime(0, t, 0.1);
+    engine.twG.gain.setTargetAtTime(on ? sp2 * 0.022 : 0, t, 0.12);
+    engine.ring.frequency.setTargetAtTime(1100 + sp2 * 500 + rev * 150, t, 0.15);   // faint clean whistle
+    engine.ringDepth.gain.setTargetAtTime(0, t, 0.1);
+    engine.ringG.gain.setTargetAtTime(on ? sp2 * sp2 * 0.0035 : 0, t, 0.12);
+    engine.hissBp.frequency.setTargetAtTime(900 + sp2 * 1300, t, 0.1);   // the airy rush carries it
+    engine.hissG.gain.setTargetAtTime(on ? sp2 * 0.045 : 0, t, 0.1);
     if (!engine.wasBoost && boosting && on) boostEngage();
     // blow-off valve when the boost is released with pressure built up
     if (engine.wasBoost && !boosting && sp2 > 0.35 && on) blowOff(sp2);
