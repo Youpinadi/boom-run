@@ -279,7 +279,7 @@
     for (const k of ['ground', 'print', 'shiftT']) S[k] = S[k].replace('const TRK_N = 2048u;', 'const TRK_N = 1024u;');
     for (const k of ['ground', 'waves', 'shiftW']) S[k] = S[k].replace('const WAVE_N = 256u;', 'const WAVE_N = 128u;');
     for (const k of ['grassBuild', 'grassDraw']) {
-      S[k] = S[k].replace(/const GRASS_N = \d+u;/, 'const GRASS_N = 256u;').replace('const GRASS_SP = 0.13;', 'const GRASS_SP = 0.24;')
+      S[k] = S[k].replace(/const GRASS_N = \d+u;/, 'const GRASS_N = 256u;').replace(/const GRASS_SP = [\d.]+;/, 'const GRASS_SP = 0.24;')
         .replace('const GRASS_MAX = 240000u;', 'const GRASS_MAX = 50000u;');
     }
   }
@@ -926,7 +926,7 @@
   }
 
   // ---- 3D grass: compute-scattered blades, drawn indirectly
-  const GRASS_N = MOBILE ? 256 : 1088, GRASS_MAX = MOBILE ? 50000 : 240000;
+  const GRASS_N = MOBILE ? 256 : 1536, GRASS_MAX = MOBILE ? 50000 : 240000;
   const bladeBuf = device.createBuffer({ size: GRASS_MAX * 48, usage: GPUBufferUsage.STORAGE });
   const grassArgs = device.createBuffer({ size: 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST });
   const grassArgsInit = new Uint32Array([7, 0, 0, 0]);

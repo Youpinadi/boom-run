@@ -1925,8 +1925,8 @@ fn pebbles(xz: vec2f, cellSize: f32) -> f32 {
   // distance, only where grass grows) and appends them for an indirect draw; the vertex shader bends
   // them with wind, blasts and the car.
   const GRASS = /* wgsl */ `
-const GRASS_N = 1088u;         // grid cells per side (~70 m radius; thinned with distance)
-const GRASS_SP = 0.13;         // cell size (m)
+const GRASS_N = 1536u;         // grid cells per side (~70 m radius; thinned with distance)
+const GRASS_SP = 0.092;        // cell size (m): ~2x the blades per square metre
 const GRASS_MAX = 240000u;
 struct Blade { a: vec4f, b: vec4f, c: vec4f };   // a: root.xyz, height; b: facing angle, lushness, sun, width; c: burn, flatten, rnd, 0
 `;
@@ -1948,7 +1948,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   let xz = (cell + vec2f(r1, r2)) * GRASS_SP;
   let dc = length(xz - G.camPos.xz);
   // level of detail: full density close by, then fewer (and wider) blades out to the edge
-  let keep = mix(1.0, 0.3, smoothstep(10.0, 34.0, dc)) * mix(1.0, 0.3, smoothstep(34.0, 68.0, dc));
+  let keep = mix(1.0, 0.4, smoothstep(12.0, 36.0, dc)) * mix(1.0, 0.35, smoothstep(36.0, 68.0, dc));
   let R = GRASS_SP * f32(GRASS_N) * 0.5;
   if (r3 > keep || dc > R) { return; }
   let y = heightAt(xz);
