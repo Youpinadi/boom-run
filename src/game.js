@@ -1658,8 +1658,8 @@ window.createGame = function createGame(api) {
     if (rk >= 0.25 && rk < 0.45) K = { L: 22, W: 7, LW: 12, D: 28, Ld: 40, type: 'big' };
     if (rk >= 0.45 || k === 1 || k === -1) K = { L: 15, W: 8.5, LW: 15, D: 20, Ld: 32, type: 'twisted' };
     if (k === 0) K = { L: 22, W: 7, LW: 12, D: 28, Ld: 40, type: 'big' };
-    K.LT = K.L < 0 ? 72 : K.L;
-    K.KT = K.L < 0 ? 72 : K.L + K.D + K.Ld;
+    K.LT = K.L;
+    K.KT = K.L + K.D + K.Ld;
     return K;
   }
   const slotSide = (k) => (((k + Math.trunc(TR.off[0])) & 1) === 0 ? 1 : -1);

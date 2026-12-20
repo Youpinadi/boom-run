@@ -374,9 +374,7 @@ fn bigRamp(xz: vec2f) -> Ramp {
   let ci = vec2i(cell);
   let r0 = hashI(ci + vec2i(101, 7));
   var kind = 0;
-  if (r0 < 0.92) { kind = 5; }   // banked curve
-  if (r0 < 0.84) { kind = 4; }   // quarter-pipe
-  if (r0 < 0.74) { kind = 6; }   // twisted ramp
+  if (r0 < 0.92) { kind = 6; }   // twisted ramp (no quarter-pipes or banked curves any more)
   if (r0 < 0.38) { kind = 1; }   // kicker
   if (r0 < 0.28) { kind = 2; }   // big ramp
   if (r0 < 0.16) { kind = 3; }   // gap jump
@@ -471,37 +469,9 @@ const ROADSIDE_SP = 60.0;
 // little, then a long rounded downslope. Short jumps land on the table, long ones on the downslope;
 // there is no gap to case into. Fields: gap = table length, Ld = downslope length, LW = table width.
 struct Kit { L: f32, H: f32, W: f32, cv: f32, tw: f32, gap: f32, LH: f32, Lb: f32, Ld: f32, LW: f32 };
-fn kitLaunchLen(K: Kit) -> f32 { if (K.L < 0.0) { return HP_LEN; } return K.L; }
-fn kitLen(K: Kit) -> f32 { if (K.L < 0.0) { return HP_LEN; } return K.L + K.gap + K.Ld; }
-// Twisted half-pipe: a U channel (flat floor, curved walls up to ~60 deg) that snakes a little and
-// whose cross-section rocks from one side to the other along its length, so the walls take turns rising.
-const HP_LEN = 72.0;
-fn halfPipe(u: f32, v: f32, twist: f32) -> Ramp {
-  var out = Ramp(0.0, 0.0, u, 0.0);
-  if (u <= 0.0 || u >= HP_LEN) { return out; }
-  let s = u / HP_LEN;
-  let fade = smoothstep(0.0, 0.13, s) * smoothstep(1.0, 0.87, s);
-  let x = v - 1.6 * sin(s * 6.2831853) * twist * fade;           // the channel snakes a little (straight at the mouth)
-  let ax = abs(x);
-  let b = 3.2; let R = 6.5; let wR = R * 0.866;                  // walls end at 60 deg
-  let Hw = R * 0.5;
-  var h = 0.0;
-  if (ax > b) {
-    if (ax < b + wR) { let e = ax - b; h = R - sqrt(R * R - e * e); }
-    else if (ax < b + wR + 1.6) { h = Hw; }                     // deck along the top of each wall
-    else { let o = (ax - b - wR - 1.6) / 6.5; h = Hw * (1.0 - smoothstep(0.0, 1.0, o)); }   // outer slope
-  }
-  // rock the whole section: one wall up, then the other (about +-18 deg)
-  let bank = tan(0.32 * sin(s * 6.2831853 * 1.5 + 0.6) * twist);
-  h += clamp(x, -(b + wR), b + wR) * bank * smoothstep(b + wR + 8.0, b + wR + 1.0, ax);
-  h = max(h, 0.0) * fade;
-  out.h = h;
-  out.mask = step(0.02, h);
-  out.lip = smoothstep(0.85, 0.95, (ax - b) / wR) * (1.0 - step(1.0, (ax - b) / wR)) * step(0.3, fade);   // stripes on the coping
-  return out;
-}
+fn kitLaunchLen(K: Kit) -> f32 { return K.L; }
+fn kitLen(K: Kit) -> f32 { return K.L + K.gap + K.Ld; }
 fn jumpKit(u: f32, v: f32, K: Kit) -> Ramp {
-  if (K.L < 0.0) { return halfPipe(u, v, K.tw); }
   var out = Ramp(0.0, 0.0, u, 0.0);
   let KT = kitLen(K);
   if (u <= 0.0 || u >= KT || abs(v) > max(K.W, K.LW) * 0.5 + 6.2) { return out; }
