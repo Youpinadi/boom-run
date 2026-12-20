@@ -77,6 +77,7 @@ struct Globals {
   carShadow: vec4f,              // x, z, yaw, strength
   game: vec4f,                   // arena half-size (0 = none), warning count, terrain mesh center xz
   carShadow2: vec4f,             // rival car: x, z, yaw, strength
+  pets: array<vec4f, 8>,         // animal blob shadows: x, z, radius, strength
 };
 
 // 64 bytes. kind: 0 fire, 1 smoke, 2 spark, 3 debris, 4 dust, 5 flash
@@ -1777,6 +1778,13 @@ fn pebbles(xz: vec2f, cellSize: f32) -> f32 {
     let e = length(vec2f((d.x * c0 - d.y * s0) / 0.98, (d.x * s0 + d.y * c0) / 1.92));
     carShade = min(carShade, 1.0 - cs2.w * 0.75 * (1.0 - smoothstep(0.65, 1.3, e)));
   }
+  // Animals: soft round contact shadows
+  for (var pi = 0; pi < 8; pi++) {
+    let ps = G.pets[pi];
+    if (ps.w <= 0.0) { continue; }
+    let e = length(xz - ps.xy) / ps.z;
+    carShade = min(carShade, 1.0 - ps.w * 0.7 * (1.0 - smoothstep(0.45, 1.15, e)));
+  }
 
   // Puddles: the ground darkens where it's wet, around and under the water
   let wl = waterLevelAt(xz);
@@ -2343,9 +2351,10 @@ struct VO {
   @location(2) @interpolate(flat) id: u32,
   @location(3) lp: vec3f,     // mesh-space position and normal (tire tread pattern)
   @location(4) ln: vec3f,
+  @location(5) vcol: vec3f,   // per-vertex tint (animals); white for everything else
 };
 
-@vertex fn vs(@location(0) pos0: vec3f, @location(1) nrm0: vec3f, @builtin(instance_index) ii: u32) -> VO {
+@vertex fn vs(@location(0) pos0: vec3f, @location(1) nrm0: vec3f, @location(2) col0: vec3f, @builtin(instance_index) ii: u32) -> VO {
   let I = inst[ii];
   var pos = pos0;
   var nrm = nrm0;
@@ -2388,6 +2397,7 @@ struct VO {
       o.id = ii;
       o.lp = pos0;
       o.ln = nrm0;
+      o.vcol = col0;
       return o;
     }
   }
@@ -2397,6 +2407,7 @@ struct VO {
   o.world = w.xyz;
   o.nrm = normalize((I.model * vec4f(nrm, 0.0)).xyz);
   o.id = ii;
+  o.vcol = col0;
   o.lp = pos0;
   o.ln = nrm0;
   return o;
@@ -2418,7 +2429,7 @@ struct VO {
   let n = normalize(in.nrm);
   let v = normalize(G.camPos - in.world);
   let L = sunDir();
-  var albedo = I.color.rgb;
+  var albedo = I.color.rgb * in.vcol;
   var gloss = I.color.w;
   let angAA = fwidth(atan2(in.lp.z, in.lp.y));   // derivatives must be taken in uniform control flow
   if (I.emissive.w > 1.5 && I.emissive.w < 2.5) {

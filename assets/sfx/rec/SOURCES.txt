@@ -10,3 +10,10 @@ boom4.mp3   "explosion_big_02.ogg" by derplayer      https://freesound.org/peopl
 boom5.mp3   "Explosion" by qubodup                   https://freesound.org/people/qubodup/sounds/442958/
 skid1.mp3   "car screech.wav" by SGAK                https://freesound.org/people/SGAK/sounds/467794/
 skid2.mp3   "Tires Squeaking.aif" by RutgerMuller    https://freesound.org/people/RutgerMuller/sounds/104026/
+pet_boing1.mp3  "Game Jump Sound - Boing (2 of 2)" by el_boss  https://freesound.org/people/el_boss/sounds/751699/
+pet_boing2.mp3  "Boing.flac" by Hajisounds               https://freesound.org/people/Hajisounds/sounds/614749/
+pet_bonk.mp3    "Cartoon Bonk Head Hit" by Qvantor       https://freesound.org/people/Qvantor/sounds/882289/
+pet_dizzy.mp3   "classic dizzy take slide whistle.wav" by martian  https://freesound.org/people/martian/sounds/403002/
+pet_fall.mp3    "Cartoon Fall" by plasterbrain           https://freesound.org/people/plasterbrain/sounds/395443/
+pet_pop.mp3     "S24-24 Comedy cartoon cork pop.wav" by craigsmith  https://freesound.org/people/craigsmith/sounds/676000/
+pet_squeak.mp3  "Pet squeak toy.mp3" by Caitlin_100      https://freesound.org/people/Caitlin_100/sounds/365517/

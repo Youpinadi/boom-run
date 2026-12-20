@@ -255,7 +255,7 @@
   // ---------------------------------------------------------------------------
   // Buffers
   // ---------------------------------------------------------------------------
-  const UNIFORM_FLOATS = 204;
+  const UNIFORM_FLOATS = 236;
   const meshCenter = [0, 0];
   const uniforms = new Float32Array(UNIFORM_FLOATS);
   const uniformBuf = device.createBuffer({
@@ -564,6 +564,7 @@
   // Instanced meshes: unit box, unit cylinder (axis along X), plus the car model's primitives
   // The model ships as JSON (converted from Kenney's CC0 GLB) so any static host can serve it
   const carGLB = await (await fetch('assets/suv.json')).json();
+  const petsGLB = await (await fetch('assets/pets.json')).json();   // Kenney Cube Pets (CC0), flat colors per vertex
   function buildMeshes() {
     const v = [], idx = [];
     const face = (n, u, w) => {
@@ -693,7 +694,21 @@
       for (const k of ind) idx.push(k);
       ranges[`car:${mi}:${pi}`] = { first, count: ind.length, base };
     }));
-    return { vertices: new Float32Array(v), indices: new Uint32Array(idx), ranges };
+    // Animals: one triangle soup per part, colored per vertex
+    const tint = [];   // [first vertex, colors]
+    petsGLB.animals.forEach((a, ai) => a.meshes.forEach((m, mi) => {
+      const base = v.length / 6, first = idx.length, nv = m.positions.length / 3;
+      for (let k = 0; k < nv; k++) v.push(m.positions[k * 3], m.positions[k * 3 + 1], m.positions[k * 3 + 2], m.normals[k * 3], m.normals[k * 3 + 1], m.normals[k * 3 + 2]);
+      for (let k = 0; k < nv; k++) idx.push(k);
+      tint.push([base, m.colors]);
+      ranges[`pet:${ai}:${mi}`] = { first, count: nv, base };
+    }));
+    // interleave: position, normal, color (white unless tinted)
+    const nv = v.length / 6, col = new Float32Array(nv * 3).fill(1);
+    for (const [b, c] of tint) col.set(c, b * 3);
+    const out = new Float32Array(nv * 9);
+    for (let k = 0; k < nv; k++) { for (let c = 0; c < 6; c++) out[k * 9 + c] = v[k * 6 + c]; out[k * 9 + 6] = col[k * 3]; out[k * 9 + 7] = col[k * 3 + 1]; out[k * 9 + 8] = col[k * 3 + 2]; }
+    return { vertices: out, indices: new Uint32Array(idx), ranges };
   }
   const meshes = buildMeshes();
   const meshVB = device.createBuffer({ size: meshes.vertices.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
@@ -708,9 +723,10 @@
     layout: 'auto',
     vertex: {
       module: meshModule, entryPoint: 'vs',
-      buffers: [{ arrayStride: 24, attributes: [
+      buffers: [{ arrayStride: 36, attributes: [
         { shaderLocation: 0, offset: 0, format: 'float32x3' },
         { shaderLocation: 1, offset: 12, format: 'float32x3' },
+        { shaderLocation: 2, offset: 24, format: 'float32x3' },
       ] }],
     },
     fragment: { module: meshModule, entryPoint: 'fs', targets: [{ format: HDR_FORMAT }] },
@@ -721,9 +737,10 @@
     layout: 'auto',
     vertex: {
       module: meshModule, entryPoint: 'vs',
-      buffers: [{ arrayStride: 24, attributes: [
+      buffers: [{ arrayStride: 36, attributes: [
         { shaderLocation: 0, offset: 0, format: 'float32x3' },
         { shaderLocation: 1, offset: 12, format: 'float32x3' },
+        { shaderLocation: 2, offset: 24, format: 'float32x3' },
       ] }],
     },
     fragment: { module: meshModule, entryPoint: 'fsGlow', targets: [{ format: HDR_FORMAT,
@@ -1100,7 +1117,7 @@
   // Fluid simulation (3D grid, compute shaders)
   // ---------------------------------------------------------------------------
   const F = window.SHADERS.fluid;
-  const SIM_FLOATS = 84 + 4 + 128 + 32 + 12;   // ... + car obstacle
+  const SIM_FLOATS = 84 + 4 + 128 + 32 + 12 + 64;   // ... + car obstacle + animals
   const MAX_TRAIL_SEGS = 16;
   let trailCount = 0;
   const trailSegs = new Float32Array(MAX_TRAIL_SEGS * 8);
@@ -1750,7 +1767,8 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
   function loadRecordings() {
     if (recLoading || !audio) return;
     recLoading = true;
-    const files = ['crash1', 'crash2', 'crash3', 'crash4', 'boom1', 'boom2', 'boom3', 'boom4', 'boom5', 'skid1', 'skid2'];
+    const files = ['crash1', 'crash2', 'crash3', 'crash4', 'boom1', 'boom2', 'boom3', 'boom4', 'boom5', 'skid1', 'skid2',
+      'pet_boing1', 'pet_boing2', 'pet_bonk', 'pet_dizzy', 'pet_fall', 'pet_pop', 'pet_squeak'];
     const queue = files.slice();
     const next = () => {
       const name = queue.shift();
@@ -2011,6 +2029,13 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
       su[252] = cf.vel[0]; su[253] = cf.vel[1]; su[254] = cf.vel[2];
       su[256] = cf.fwd[0]; su[257] = cf.fwd[1];
     }
+    // animals as small obstacles
+    const pf = game && game.petsFluid ? game.petsFluid() : null;
+    if (pf) pf.slice(0, 8).forEach((a, i) => {
+      const o = 260 + i * 8;
+      su[o] = a.pos[0]; su[o + 1] = a.pos[1]; su[o + 2] = a.pos[2]; su[o + 3] = a.r;
+      su[o + 4] = a.vel[0]; su[o + 5] = a.vel[1]; su[o + 6] = a.vel[2]; su[o + 7] = 1;
+    });
     su[84] = trailCount;
     su.set(trailSegs.subarray(0, trailCount * 8), 88);
     trailCount = 0;
@@ -2606,6 +2631,7 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
     spawnStreak: (x, y, z, vx, vy, vz, life, size, temp) => add(x, y, z, vx, vy, vz, life, 0, KIND.spark, size, temp, 0, 1, 5, 0),
     domainCenter,
     carModel: carGLB.nodes,
+    petModels: petsGLB.animals.map((a) => ({ name: a.name, nodes: a.nodes })),
     carPrimitives: (mi) => carGLB.meshes[mi].map((p, pi) => ({ key: `car:${mi}:${pi}`, name: p.material.name, color: p.material.color })),
     ensureAudio,
     audio: () => audio,

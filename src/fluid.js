@@ -22,6 +22,7 @@ struct Sim {
   tr: array<vec4f, 32>,   // per segment: [p0.xyz, radius], [p1.xyz, soot amount]
   ex: array<vec4f, 8>,    // per emitter style: [heat, dirt, vertical stretch, ring dust]
   car: array<vec4f, 3>,   // [pos.xyz, active], [vel.xyz, 0], [forward.xz, 0, 0]
+  pets: array<vec4f, 16>, // per animal: [pos.xyz, radius], [vel.xyz, active]
 };
 @group(0) @binding(0) var<uniform> S: Sim;
 
@@ -135,6 +136,20 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
       // bow wave: push outward and a little up around the body
       let outDir = normalize(vec3f(d.x, max(d.y, 0.0) + 0.4, d.z) + vec3f(1e-3));
       v += outDir * spd * 0.4 * inside * smoothstep(-0.5, 0.8, along / 2.4 + 0.5);
+    }
+  }
+
+  // Animals are small moving obstacles too: gas around them is carried along and pushed aside
+  for (var k = 0; k < 8; k++) {
+    let pa = S.pets[2 * k];
+    let pb = S.pets[2 * k + 1];
+    if (pb.w < 0.5) { continue; }
+    let d = p - pa.xyz;
+    let r = length(d) / pa.w;
+    if (r < 1.8) {
+      let inside = 1.0 - smoothstep(0.5, 1.8, r);
+      v = mix(v, pb.xyz, inside * 0.8);
+      v += normalize(d + vec3f(0.0, 0.3, 0.0) * pa.w) * (length(pb.xyz) * 0.35 + 0.6) * inside;
     }
   }
 

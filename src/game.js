@@ -2272,7 +2272,7 @@ window.createGame = function createGame(api) {
     }
     if (dPlayer > 70 || !isFinite(aiCar.pos[1]) || aiCar.pos[1] < aiH(aiCar.pos[0], aiCar.pos[2]) - 3) aiTeleport();
   }
-  { const det = api.detonate; api.detonate = (x, z, power, ...rest) => { aiBlast(x, z, power); return det(x, z, power, ...rest); }; }
+  { const det = api.detonate; api.detonate = (x, z, power, ...rest) => { aiBlast(x, z, power); petBlast(x, z, power); return det(x, z, power, ...rest); }; }
   const AI_PAINT = [0.03, 0.16, 0.55, 1.1];
   function drawAI(draws) {
     const W = M.multiply(M.multiply(trs(aiCar.pos, aiCar.q, [1, 1, 1]), trs([0, -COM_Y, 0], Q_ID, [1, 1, 1])), ROOT);
@@ -2299,6 +2299,206 @@ window.createGame = function createGame(api) {
     }
   }
 
+  // ---------------------------------------------------------------------------
+  // Animals (Kenney Cube Pets, CC0): they wander, flee speeding cars, get bowled over by the cars
+  // and thrown by blasts, then shake it off and get back up. They also stir the smoke they're in.
+  const PET_SCALE = { cow: 0.95, pig: 0.72, chick: 0.5, bunny: 0.55, deer: 0.85, dog: 0.62, fox: 0.62, hog: 0.75 };
+  const PET_MAX = 8, PET_CY = 0.62;   // model-space height of the body center
+  const pets = [];
+  let petTimer = 0;
+  const yawQ = (y) => qAxis([0, 1, 0], y);
+  function petSpawn() {
+    const P = car.pos, models = api.petModels;
+    for (let tries = 0; tries < 12; tries++) {
+      const a = rand(0, TAU), d = rand(30, 90);
+      const x = P[0] + Math.cos(a) * d, z = P[2] + Math.sin(a) * d;
+      if (Math.abs(roadSD(x, z)) < ROAD_HW + 2) continue;
+      const type = Math.floor(Math.random() * models.length), m = models[type];
+      const s = (PET_SCALE[m.name] || 0.7) * rand(0.9, 1.1), yaw = rand(0, TAU);
+      const nodes = m.nodes.map((n) => ({ ...n,
+        leg: n.name.startsWith('leg-') ? ((n.name.includes('front') === n.name.includes('right')) ? 0 : Math.PI) : null,
+        wing: n.name === 'wing-left' ? 1 : n.name === 'wing-right' ? -1 : 0, body: n.name === 'body' }));
+      pets.push({ type, m, nodes, s, pos: [x, api.heightAt(x, z) + PET_CY * s, z], vel: [0, 0, 0], yaw, q: yawQ(yaw), angVel: [0, 0, 0],
+        mode: 'idle', t: rand(0.5, 2.5), want: yaw, speed: 0, ph: rand(0, TAU), restT: 0, flee: 0, getup: null, air: 0 });
+      return;
+    }
+  }
+  // Cartoon sounds (CC0 recordings): bonk + squeak when hit, slide-whistle fall when blasted,
+  // boing on the bounces, dizzy whistle or a cork pop when they get back up
+  const PET_SFX = { pet_boing1: [10, 0, 0], pet_boing2: [0.5, 0, 0], pet_bonk: [0.95, 0, 0], pet_dizzy: [1.4, 0, 0],
+    pet_fall: [1.1, 0, 0], pet_pop: [1, 0.08, 0], pet_squeak: [0.6, 0, 0] };
+  const SQUEAKS = [[0.1, 1.05], [1.6, 1.05], [3.3, 1.2]];
+  let petSfxT = {};
+  function petSfx(name, p, gain = 1, opts = {}) {
+    const ctx = api.audio();
+    if (!ctx || !api.soundOn() || ctx.state !== 'running') return;
+    const buf = api.rec(name), cfg = PET_SFX[name];
+    if (!buf || !cfg) return;
+    const d = Math.hypot(p.pos[0] - car.pos[0], p.pos[2] - car.pos[2]);
+    if (d > 90) return;
+    const now = ctx.currentTime;
+    if (now - (petSfxT[name] || 0) < (opts.gap ?? 0.12)) return;   // don't stack copies of the same sound
+    petSfxT[name] = now;
+    const src = ctx.createBufferSource(); src.buffer = buf;
+    src.playbackRate.value = (opts.rate ?? 1) * (1.3 - 0.45 * p.s) * rand(0.94, 1.06);   // small animals squeak higher
+    const g = ctx.createGain(); g.gain.value = cfg[0] * gain * 0.55 * Math.min(1, 9 / (6 + d));
+    const pn = ctx.createStereoPanner();
+    const h = car.heading, hl = Math.hypot(h[0], h[2]) || 1;
+    pn.pan.value = clamp(((p.pos[0] - car.pos[0]) * h[2] - (p.pos[2] - car.pos[2]) * h[0]) / hl / Math.max(6, d), -0.8, 0.8);
+    src.connect(g).connect(pn).connect(ctx.destination);
+    const off = opts.offset ?? cfg[1], dur = opts.dur;
+    if (dur) src.start(now + (opts.delay || 0), off, dur); else src.start(now + (opts.delay || 0), off);
+  }
+  const squeak = (p, gain = 1, delay = 0) => { const [o, d] = SQUEAKS[Math.floor(Math.random() * SQUEAKS.length)]; petSfx('pet_squeak', p, gain, { offset: o, dur: d, delay, gap: 0.2 }); };
+  function petKnock(p, v, spin) {
+    p.mode = 'tumble'; p.getup = null; p.restT = 0; p.bounces = 0; p.tumbleT = 0;
+    p.vel = v;
+    p.angVel = [rand(-1, 1) * spin, rand(-0.5, 0.5) * spin, rand(-1, 1) * spin];
+    api.spawnDust(p.pos[0], p.pos[1] - 0.3, p.pos[2], v[0] * 0.2, 1, v[2] * 0.2, 1.2);
+  }
+  function petBlast(x, z, power) {
+    const R = 12 + 4 * Math.min(3, power || 1);
+    let voiced = 0;
+    for (const p of pets) {
+      const dx = p.pos[0] - x, dz = p.pos[2] - z, d = Math.hypot(dx, dz);
+      if (d > R || d < 1e-3) continue;
+      const k = 1 - d / R;
+      p.pos[1] += 0.1;
+      petKnock(p, add(p.vel, [dx / d * 13 * k, 6 + 11 * k, dz / d * 13 * k]), 6 + 12 * k);
+      p.flee = 4;
+      if (voiced === 0) petSfx('pet_fall', p, 1, { delay: 0.12, gap: 0.8 });
+      else if (voiced < 3) squeak(p, 0.8, 0.05 + voiced * 0.13);
+      voiced++;
+    }
+  }
+  function petHit(p, C) {
+    if (!C || !C.heading) return;
+    const h = C.heading, hl = Math.hypot(h[0], h[2]) || 1, fx = h[0] / hl, fz = h[2] / hl;
+    const dx = p.pos[0] - C.pos[0], dz = p.pos[2] - C.pos[2], dy = p.pos[1] - C.pos[1];
+    const along = dx * fx + dz * fz, side = dx * fz - dz * fx, r = 0.45 * p.s + 0.1;
+    if (Math.abs(along) > 2.1 + r || Math.abs(side) > 1.05 + r || dy < -1.4 || dy > 1.6) return;
+    const rel = sub(C.vel, p.vel), sp = len(rel);
+    const sd = Math.sign(side) || 1;
+    if (sp > 3) {
+      // bowled over: thrown ahead and a little to the side, spinning
+      petKnock(p, add(scale(C.vel, 1.1), [fz * sd * sp * 0.25, 3 + sp * 0.28, -fx * sd * sp * 0.25]), 8 + sp * 0.5);
+      p.pos[1] += 0.2; p.flee = 4;
+      petSfx('pet_bonk', p, Math.min(1.2, 0.6 + sp * 0.03));
+      squeak(p, 1, 0.06);
+      if (C === car) C.vel = scale(C.vel, 0.985);
+    } else {
+      // nudged: slide out of the way
+      const push = (1.05 + r - Math.abs(side)) * 0.5;
+      p.pos[0] += fz * sd * push; p.pos[2] -= fx * sd * push;
+      p.flee = Math.max(p.flee, 1.5); p.want = Math.atan2(fz * sd, -fx * sd);
+    }
+  }
+  function petWalk(p, dt) {
+    p.t -= dt; p.flee = Math.max(0, p.flee - dt);
+    for (const C of [car, aiCar]) {
+      const dx = p.pos[0] - C.pos[0], dz = p.pos[2] - C.pos[2], d = Math.hypot(dx, dz), sp = Math.hypot(C.vel[0], C.vel[2]);
+      if (d < 16 && sp > 5) { p.flee = Math.max(p.flee, 2.5); p.want = Math.atan2(dx, dz); }
+    }
+    if (p.flee > 0) p.mode = 'run';
+    else if (p.mode === 'run' || p.t <= 0) {
+      if (Math.random() < 0.6) { p.mode = 'walk'; p.want = p.yaw + rand(-1.8, 1.8); p.t = rand(2, 6); }
+      else { p.mode = 'idle'; p.t = rand(1.5, 4); }
+    }
+    const vmax = (p.mode === 'run' ? 5.5 : p.mode === 'walk' ? 1.3 : 0) * (0.55 + 0.5 * p.s);
+    p.speed += (vmax - p.speed) * Math.min(1, dt * 4);
+    const e = Math.atan2(Math.sin(p.want - p.yaw), Math.cos(p.want - p.yaw));
+    p.yaw += e * Math.min(1, dt * (p.mode === 'run' ? 6 : 2));
+    const fx = Math.sin(p.yaw), fz = Math.cos(p.yaw);
+    p.pos[0] += fx * p.speed * dt; p.pos[2] += fz * p.speed * dt;
+    // small hop in the stride for the little ones, and sticking to the ground
+    const hop = (p.s < 0.6 && p.speed > 0.3) ? Math.abs(Math.sin(p.ph)) * 0.12 * p.s * 2 : 0;
+    p.pos[1] = api.heightAt(p.pos[0], p.pos[2]) + PET_CY * p.s + hop;
+    p.vel = [fx * p.speed, 0, fz * p.speed];
+    p.ph += dt * (2 + p.speed * 5 / Math.max(0.4, p.s));
+    // keep facing along a slope a little (tilt to the ground normal)
+    const g = (x, z) => api.heightAt(x, z), e2 = 0.6;
+    const nx = g(p.pos[0] - e2, p.pos[2]) - g(p.pos[0] + e2, p.pos[2]), nz = g(p.pos[0], p.pos[2] - e2) - g(p.pos[0], p.pos[2] + e2);
+    const tilt = qMul(qAxis([1, 0, 0], clamp(-nz / (2 * e2), -0.4, 0.4)), qAxis([0, 0, 1], clamp(nx / (2 * e2), -0.4, 0.4)));
+    p.q = qNorm(qMul(tilt, yawQ(p.yaw)));
+  }
+  function petTumble(p, dt) {
+    p.vel[1] -= 16 * dt;
+    p.tumbleT = (p.tumbleT || 0) + dt;
+    p.pos = add(p.pos, scale(p.vel, dt));
+    const w = len(p.angVel);
+    if (w > 1e-4) p.q = qNorm(qMul(qAxis(scale(p.angVel, 1 / w), w * dt), p.q));
+    p.ph += dt * 14;
+    const gnd = api.heightAt(p.pos[0], p.pos[2]) + 0.42 * p.s;
+    if (p.pos[1] < gnd) {
+      p.pos[1] = gnd;
+      if (p.vel[1] < -2.5) {
+        api.spawnDust(p.pos[0], gnd - 0.3, p.pos[2], p.vel[0] * 0.15, 0.6, p.vel[2] * 0.15, 0.9);
+        if (p.bounces++ < 2) petSfx(Math.random() < 0.5 ? 'pet_boing1' : 'pet_boing2', p, Math.min(1.3, -p.vel[1] / 8) * (p.bounces === 1 ? 1 : 0.6), { gap: 0.18 });
+      }
+      p.vel[1] = p.vel[1] < -1.5 ? -p.vel[1] * 0.35 : 0;
+      const f = Math.exp(-3.5 * dt);
+      p.vel[0] *= f; p.vel[2] *= f;
+      p.angVel = scale(p.angVel, Math.exp(-4 * dt));
+      if (Math.hypot(p.vel[0], p.vel[2]) < 0.9 && w < 1.8 && Math.abs(p.vel[1]) < 0.5) p.restT += dt; else p.restT = 0;
+      if (p.restT > 0.45 || (p.tumbleT > 3.5 && Math.abs(p.vel[1]) < 0.5)) {   // settled (or sliding on a slope for too long)
+        // stand back up, facing wherever the nose ended up
+        const f3 = qRot(p.q, [0, 0, 1]);
+        const yaw = Math.hypot(f3[0], f3[2]) > 0.2 ? Math.atan2(f3[0], f3[2]) : rand(0, TAU);
+        p.getup = { from: p.q.slice(), to: yawQ(yaw), yaw, t: 0, y0: p.pos[1] };
+        if (Math.random() < 0.55) petSfx('pet_dizzy', p, 0.8, { gap: 0.5 }); else petSfx('pet_pop', p, 0.9, { delay: 0.35, gap: 0.3 });
+        p.mode = 'getup';
+      }
+    }
+  }
+  function petGetup(p, dt) {
+    const G = p.getup; G.t += dt / 0.55;
+    const k = Math.min(1, G.t), e = k * k * (3 - 2 * k);
+    const to = (G.from[0] * G.to[0] + G.from[1] * G.to[1] + G.from[2] * G.to[2] + G.from[3] * G.to[3]) < 0 ? G.to.map((x) => -x) : G.to;
+    p.q = qNorm(G.from.map((x, i) => x + (to[i] - x) * e));
+    const yGround = api.heightAt(p.pos[0], p.pos[2]) + PET_CY * p.s;
+    p.pos[1] = G.y0 + (yGround - G.y0) * e + Math.sin(k * Math.PI) * 0.25 * p.s;
+    p.vel = [0, 0, 0];
+    if (k >= 1) { p.yaw = G.yaw; p.getup = null; p.mode = 'run'; p.speed = 0; p.flee = Math.max(p.flee, 1.5); }
+  }
+  function updatePets(dt) {
+    if (dt <= 0) return;
+    petTimer -= dt;
+    if (petTimer <= 0 && pets.length < PET_MAX) { petSpawn(); petTimer = rand(0.4, 1.6); }
+    for (let i = pets.length - 1; i >= 0; i--) {
+      const p = pets[i];
+      if (Math.hypot(p.pos[0] - car.pos[0], p.pos[2] - car.pos[2]) > 140) { pets.splice(i, 1); continue; }
+      if (p.frozen) continue;   // debug: hold a pose
+      if (p.mode === 'tumble') petTumble(p, dt);
+      else if (p.mode === 'getup') petGetup(p, dt);
+      else petWalk(p, dt);
+      if (p.mode !== 'tumble') { petHit(p, car); petHit(p, aiCar); }
+    }
+  }
+  function drawPets(draws) {
+    const color = [0.68, 0.68, 0.68, 0.12], emit = [0, 0, 0, 0];   // Kenney colors are near-white: tone down so sunlit faces stay out of the bloom
+    for (const p of pets) {
+      const W = M.multiply(trs(p.pos, p.q, [p.s, p.s, p.s]), trs([0, -PET_CY, 0], Q_ID, [1, 1, 1]));
+      const amp = p.mode === 'run' ? 0.85 : p.mode === 'walk' ? 0.45 : p.mode === 'tumble' ? 0.9 : 0;
+      const world = [];
+      p.nodes.forEach((n, i) => {
+        let r = n.r, t = n.t;
+        if (n.leg !== null && amp) r = qMul(r, qAxis([1, 0, 0], Math.sin(p.ph + n.leg) * amp));
+        if (n.wing) r = qMul(r, qAxis([0, 0, 1], n.wing * (p.mode === 'idle' ? 0 : (0.25 + 0.55 * Math.abs(Math.sin(p.ph * 1.7))) * (p.mode === 'walk' ? 0.4 : 1))));
+        if (n.body && p.speed > 0.2 && p.mode !== 'tumble') t = [t[0], t[1] + Math.abs(Math.sin(p.ph)) * 0.05, t[2]];
+        if (n.body && p.mode === 'idle') t = [t[0], t[1] + Math.sin(state.t * 2 + p.ph) * 0.012, t[2]];
+        const L = trs(t, r, n.s);
+        world[i] = n.parent >= 0 ? M.multiply(world[n.parent], L) : M.multiply(W, L);
+        if (n.mesh >= 0) draws.push({ key: `pet:${p.type}:${n.mesh}`, m: world[i], color, emit });
+      });
+    }
+  }
+  function petUniforms(u) {
+    pets.slice(0, PET_MAX).forEach((p, i) => {
+      const h = Math.max(0, p.pos[1] - PET_CY * p.s - api.heightAt(p.pos[0], p.pos[2]));
+      u.set([p.pos[0], p.pos[2], 0.55 * p.s + 0.2, 0.8 * Math.exp(-h * 0.6)], 204 + i * 4);
+    });
+  }
+
   function update(dt) {
     // Physics substeps
     car.bodyTouch = {};
@@ -2309,6 +2509,7 @@ window.createGame = function createGame(api) {
 
     tireEffects(dt);
     updateAI(dt);
+    updatePets(dt);
     checkPads();
     boostFx(dt);
     bodyScrapeMarks();
@@ -2849,6 +3050,7 @@ window.createGame = function createGame(api) {
     }
 
     drawAI(draws);
+    drawPets(draws);
     const off = [0, 0, 0, 0];
     // Loose parts of a wrecked car
     for (const b of loose) {
@@ -3022,7 +3224,8 @@ window.createGame = function createGame(api) {
 
   // Uniform slots 160..199: 8 warnings (x, z, radius, progress), car shadow, game params
   function fillUniforms(u) {
-    u.fill(0, 160, 204);
+    u.fill(0, 160, 236);
+    petUniforms(u);
     { const hA = Math.max(0, aiCar.pos[1] - COM_Y - aiCar.groundH);
       u.set([aiCar.pos[0], aiCar.pos[2], Math.atan2(aiCar.heading[0], aiCar.heading[2]), 0.85 * Math.exp(-hA * 0.4)], 200); }
     state.bombs.slice(0, MAX_BOMBS).forEach((b, i) => {
@@ -3036,7 +3239,7 @@ window.createGame = function createGame(api) {
 
   // No start screen: drop straight into the game once the engine is set up
   setTimeout(start, 0);
-  window.__boomCar = { rampInfo, ai, aiCar, aiWheels, AIN, car, wheels, HULL, state, dents, dentFromWorld, api, placeCar, instances: () => instances(), desertAt, weeds, wreckCar };   // debug handle (console inspection)
+  window.__boomCar = { pets, petBlast, rampInfo, ai, aiCar, aiWheels, AIN, car, wheels, HULL, state, dents, dentFromWorld, api, placeCar, instances: () => instances(), desertAt, weeds, wreckCar };   // debug handle (console inspection)
 
   return {
     update,
@@ -3044,6 +3247,7 @@ window.createGame = function createGame(api) {
     timeScale: () => timeK,
     popup: (t) => popup(t),
     speedFx: () => speedFx,
+    petsFluid: () => pets.slice(0, PET_MAX).map((p) => ({ pos: p.pos, vel: p.vel, r: 0.5 * p.s + 0.25 })),
     carFluid: () => {
       if (state.mode !== 'playing' && !car.dead) return null;
       const h = car.heading, hl = Math.hypot(h[0], h[2]) || 1;

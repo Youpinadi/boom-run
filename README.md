@@ -52,6 +52,7 @@ The ⚙ button in the top right holds the same settings. On touch screens, on-sc
 
 **Rival**
 - A blue CPU car runs the same physics, roams near you, hunts ramps and does its own tricks.
+- Animals wander the fields and run from speeding cars. Hit one, or set off a blast next to it, and it goes flying with cartoon sounds, then gets back up. They cast shadows and stir the smoke they walk through.
 
 **World**
 - Endless seeded terrain with distinct regions (soil, red clay, salt flats, volcanic gravel, meadows), a winding road and puddles you can splash through.
@@ -83,4 +84,5 @@ Then open http://localhost:8123. Add `?seed=1234` to the URL to pick a terrain, 
 
 - Car model: "SUV Luxury" from [Kenney's Car Kit](https://kenney.nl), CC0. See `assets/LICENSE-car.txt`.
 - Impact sounds: [Kenney's Impact Sounds](https://kenney.nl), CC0. See `assets/sfx/LICENSE-kenney-impact-sounds.txt`.
-- Crash, explosion and skid recordings: CC0 sounds from freesound.org. Authors and links are in `assets/sfx/rec/SOURCES.txt`.
+- Animals: [Kenney's Cube Pets](https://kenney.nl/assets/cube-pets), CC0. See `assets/LICENSE-pets.txt`.
+- Crash, explosion, skid and cartoon recordings: CC0 sounds from freesound.org. Authors and links are in `assets/sfx/rec/SOURCES.txt`.
