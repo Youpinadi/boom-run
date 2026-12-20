@@ -1473,8 +1473,8 @@ window.createGame = function createGame(api) {
   let speedFx = 0;
   const TRAIL_LIFE = 0.45;
   // twin exhaust tips (car-local): the turbo trails and boost flames come out of these
-  const EXH_X = 0.5 * K, EXH_Z = -1.5;
-  const TRAIL_PTS = [[EXH_X, 0.268 * K - COM_Y, (EXH_Z - 0.03) * K], [-EXH_X, 0.268 * K - COM_Y, (EXH_Z - 0.03) * K]];
+  const EXH_X = 0.48 * K, EXH_Y = 0.3, EXH_Z = -1.63;
+  const TRAIL_PTS = [[EXH_X, EXH_Y * K - COM_Y, (EXH_Z - 0.03) * K], [-EXH_X, EXH_Y * K - COM_Y, (EXH_Z - 0.03) * K]];
   const trailHist = [[], []];
   let trailClock = 0;
   function slerpQ(a, b, t) {
@@ -3450,25 +3450,31 @@ window.createGame = function createGame(api) {
       part('cyl', [ex, ey, 0.5 * (fz - 1.2 + rz + 0.1)], ALONG_Z, [fz - 1.2 - rz - 0.1, 0.07, 0.07], rust);
       part('box', [ex, ey + 0.07, -0.1], Q_ID, [0.22, 0.012, 1.4], shield);               // heat shield
       part('cyl', [ex, ey + 0.03, rz - 0.1], ALONG_Z, [0.5, 0.17, 0.13], rust);             // muffler (oval), tucked ahead of the bumper
-      for (const z of [0.4, rz - 0.3]) part('box', [ex, ey + 0.06, z], Q_ID, [0.03, 0.06, 0.03], rubber);   // hangers
-      // twin exhaust: the pipe splits behind the muffler into a tail pipe on each side, ending in a pair of
-      // big chrome tips that poke out under the bumper corners (the turbo trails come out of these)
-      const split = [ex * K, Y(ey + 0.03), (rz - 0.38) * K];
+      part('box', [ex, ey + 0.06, 0.4], Q_ID, [0.03, 0.06, 0.03], rubber);   // hanger
+      // twin exhaust: behind the muffler the pipe splits into a tail pipe on each side; each runs straight
+      // back under the rear bumper and ends in a big chrome tip set into the diffuser
+      const split = [ex * K, Y(ey + 0.03), (rz - 0.3) * K];
       const tipChrome = C([0.62, 0.62, 0.64, 1.6]), bore = C([0.006, 0.006, 0.006, 0.0]);
       for (const sx of [1, -1]) {
         const tx = EXH_X * sx;
-        const bend = [tx, Y(0.24), (rz - 0.62) * K];
+        const bend = [tx, Y(EXH_Y), (rz - 0.42) * K];
         link('cyl', split, bend, 0.06 * K, rust);                                     // cross-over to this side
-        const tail1 = [tx, Y(0.27), (EXH_Z + 0.12) * K];
-        link('cyl', bend, tail1, 0.065 * K, rust);
-        const tipA = [tx, Y(0.27), (EXH_Z + 0.1) * K], tipB = [tx, Y(0.268), EXH_Z * K];
-        link('cyl', tipA, tipB, 0.11 * K, tipChrome);                                    // polished tip, wider than the pipe
-        link('cyl', [tipB[0], tipB[1], tipB[2] + 0.012 * K], [tipB[0], tipB[1], tipB[2] - 0.004 * K], 0.122 * K, C([0.8, 0.8, 0.82, 2.0]));   // rolled lip
-        link('cyl', [tipB[0], tipB[1], tipB[2] + 0.03 * K], [tipB[0], tipB[1], tipB[2] - 0.006 * K], 0.085 * K, bore);   // sooty bore
+        const tipA = [tx, Y(EXH_Y), (EXH_Z + 0.2) * K], tipB = [tx, Y(EXH_Y), EXH_Z * K];
+        link('cyl', bend, tipA, 0.065 * K, rust);                                     // tail pipe, straight back
+        link('cyl', tipA, tipB, 0.105 * K, tipChrome);                                // polished tip
+        link('cyl', [tipB[0], tipB[1], tipB[2] + 0.012 * K], [tipB[0], tipB[1], tipB[2] - 0.006 * K], 0.118 * K, C([0.8, 0.8, 0.82, 2.0]));   // rolled lip
+        link('cyl', [tipB[0], tipB[1], tipB[2] + 0.04 * K], [tipB[0], tipB[1], tipB[2] - 0.008 * K], 0.08 * K, bore);   // sooty bore
       }
-      // tow hooks
+      // rear bumper: a full-width bar wrapping round the corners, with a diffuser underneath that the tips sit in
+      const bumperC = C([0.035, 0.035, 0.038, 0.5]), trimC = C([0.012, 0.012, 0.013, 0.25]);
+      part('box', [0, 0.47, -1.55], Q_ID, [1.66, 0.22, 0.2], bumperC);                  // main bar
+      part('box', [0, 0.585, -1.53], Q_ID, [1.5, 0.025, 0.16], trimC);                  // step plate on top
+      for (const sx of [1, -1]) part('box', [sx * 0.8, 0.47, -1.4], Q_ID, [0.08, 0.22, 0.34], bumperC);   // corner wraps
+      part('box', [0, 0.34, -1.52], Q_ID, [1.4, 0.05, 0.26], trimC);                    // diffuser plate
+      for (const x of [-0.24, -0.08, 0.08, 0.24]) part('box', [x, 0.31, -1.53], Q_ID, [0.02, 0.06, 0.24], trimC);   // diffuser fins (between the tips)
+      for (const sx of [1, -1]) part('box', [sx * 0.62, 0.42, -1.655], Q_ID, [0.16, 0.035, 0.01], C([0.5, 0.06, 0.03, 0.4]));   // reflectors
+      // front tow hook
       part('box', [-0.3, 0.3, 1.68], Q_ID, [0.05, 0.05, 0.1], C([0.6, 0.08, 0.05, 0.6]));
-      part('box', [0, 0.3, -1.66], Q_ID, [0.05, 0.05, 0.1], C([0.6, 0.08, 0.05, 0.6]));
       // suspension: hub follows the wheel; A-arms, coil-over, half-shaft
       for (const w of wheels) {
         const sx = Math.sign(w.hard[0]);
@@ -3495,7 +3501,7 @@ window.createGame = function createGame(api) {
       // a blue flame out of each tip
       for (const sx of [1, -1]) {
         const f2 = flick * (0.85 + Math.random() * 0.3);
-        draws.push({ key: 'box', m: M.multiply(trs(car.pos, car.q, [1, 1, 1]), trs([EXH_X * sx, 0.268 * K - COM_Y, (EXH_Z - 0.06 - 0.18 * f2) * K], Q_ID, [0.09 * K, 0.09 * K, 0.36 * f2 * K])),
+        draws.push({ key: 'box', m: M.multiply(trs(car.pos, car.q, [1, 1, 1]), trs([EXH_X * sx, EXH_Y * K - COM_Y, (EXH_Z - 0.06 - 0.18 * f2) * K], Q_ID, [0.09 * K, 0.09 * K, 0.36 * f2 * K])),
           color: [0.2, 0.4, 1, 0], emit: [1.0 * f2, 2.4 * f2, 6 * f2, 0] });
       }
     }
