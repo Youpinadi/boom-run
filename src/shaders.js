@@ -1627,6 +1627,13 @@ fn pebbles(xz: vec2f, cellSize: f32) -> f32 {
     let mx = (gnoise(xz * 2.3) - 0.5) * detail;
     let mz = (gnoise(xz * 2.3 + vec2f(37.0, 11.0)) - 0.5) * detail;
     N = normalize(N + vec3f(mx, 0.0, mz) * 0.35 * (1.0 - 0.85 * onRoad));
+    // finer relief close up: clods and grit catching the light (fades out before it can shimmer)
+    let fine = 1.0 - smoothstep(0.004, 0.03, fp);
+    if (fine > 0.0) {
+      let fx = (gnoise(xz * 7.5 + vec2f(3.0, 9.0)) - 0.5) + (gnoise(xz * 19.0 + vec2f(41.0, 5.0)) - 0.5) * 0.5;
+      let fz = (gnoise(xz * 7.5 + vec2f(17.0, 2.0)) - 0.5) + (gnoise(xz * 19.0 + vec2f(8.0, 63.0)) - 0.5) * 0.5;
+      N = normalize(N + vec3f(fx, 0.0, fz) * 0.28 * fine * (1.0 - 0.9 * onRoad));
+    }
   }
 
   // ---- Materials, blended by large-scale masks (no texture, no tiling)
@@ -1683,10 +1690,23 @@ fn pebbles(xz: vec2f, cellSize: f32) -> f32 {
   // Multi-scale brightness variation (breaks any remaining uniformity)
   if (midDetail > 0.0) { albedo *= mix(1.0, 0.78 + 0.44 * fbm(xz * 0.7 + vec2f(5.0, 5.0), 4), midDetail); }
   if (detail > 0.0) { albedo *= mix(1.0, 0.85 + 0.3 * gnoise(xz * 6.0), detail); }
+  // close up: soil grain, tiny light and dark specks, finer than the eye can resolve further out
+  let fineA = 1.0 - smoothstep(0.004, 0.03, fp);
+  if (fineA > 0.0) {
+    let grain = 0.86 + 0.28 * gnoise(xz * 23.0 + vec2f(11.0, 4.0)) * (0.6 + 0.4 * gnoise(xz * 61.0));
+    // round light and dark specks (jittered dots, not grid squares)
+    let lightSpeck = pebbles(xz + vec2f(0.31, 0.77), 0.16);
+    let darkSpeck = pebbles(xz + vec2f(0.53, 0.11), 0.21);
+    let g = grain * (1.0 + 0.3 * lightSpeck - 0.3 * darkSpeck);
+    albedo *= mix(1.0, g, fineA * (1.0 - 0.5 * mGrass));
+  }
 
   // Pebbles and small stones
   var peb = 0.0;
-  if (detail > 0.0) { peb = max(pebbles(xz, 0.9), pebbles(xz + vec2f(0.45, 0.31), 2.3)) * detail * (1.0 - mGrass); }
+  if (detail > 0.0) {
+    peb = max(pebbles(xz, 0.9), pebbles(xz + vec2f(0.45, 0.31), 2.3)) * detail * (1.0 - mGrass);
+    peb = max(peb, pebbles(xz + vec2f(0.17, 0.62), 0.32) * 0.8 * (1.0 - smoothstep(0.004, 0.025, fp)) * (1.0 - mGrass));   // grit
+  }
   let pebTone = 0.6 + 0.6 * hashI(vec2i(floor(xz * 2.0)));
   albedo = mix(albedo, mix(albedo * 1.35, vec3f(0.13, 0.125, 0.118), 0.5) * pebTone, peb * 0.7);
 
