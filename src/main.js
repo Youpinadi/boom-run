@@ -2639,7 +2639,7 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
       const cp = window.__boomCar.car.pos;
       morph.ref = rawHeightAt(cp[0], cp[2]);
       morph.waitRise = false;
-      morph.anim = { from: 0, to: 1, t: 0, dur: 1.8, delay: 0.25 };
+      morph.anim = { from: 0, to: 1, t: 0, dur: 1.8, delay: 0.9 };   // after the snapshot has faded off
       morph.dirty = true;
     }
     if (morph.anim) {
@@ -2648,7 +2648,7 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
       const x = Math.min(1, a.t / a.dur), e = x * x * (3 - 2 * x);
       morph.k = a.from + (a.to - a.from) * e;
       morph.dirty = true;
-      if (x >= 1) { morph.anim = null; if (a.done) a.done(); }
+      if (x >= 1) { morph.anim = null; if (a.done) morph.capture = a.done; }
     }
     if (morph.dirty) { device.queue.writeBuffer(baseBuf, 16, new Float32Array([morph.k, morph.ref])); morph.dirty = false; }
     const dt = realDt * settings.timeScale * (game.timeScale ? game.timeScale() : 1);   // jump-cam slow motion
@@ -2678,6 +2678,15 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
     updateCamera(settings.shake ? shakeAmp : 0, realDt);
     const c2 = performance.now();
     renderFrame(dt);
+    // new map: grab the flattened last frame (before it's presented) to cover the reload with it
+    if (morph.capture) {
+      const go = morph.capture; morph.capture = null;
+      try {
+        sessionStorage.setItem('boomrun.snap', canvas.toDataURL('image/jpeg', 0.85));
+        sessionStorage.setItem('boomrun.fadeIn', '1');
+      } catch (e) { /* storage blocked or full: plain reload */ }
+      go();
+    }
     const c3 = performance.now();
     // CPU timings (ms, smoothed) for profiling: game update, recentering, render encode
     const cp = window.__cpu || (window.__cpu = { game: 0, recenter: 0, render: 0, max: 0 });

@@ -16,7 +16,11 @@
 <body>
   <canvas id="scene"></canvas>
   <div id="fadeOverlay"></div>
-  <script>try { if (sessionStorage.getItem('boomrun.fadeIn')) document.getElementById('fadeOverlay').classList.add('on', 'instant'); } catch (e) {}</script>
+  <script>try { if (sessionStorage.getItem('boomrun.fadeIn')) {
+    const ov = document.getElementById('fadeOverlay'); ov.classList.add('on', 'instant');
+    const snap = sessionStorage.getItem('boomrun.snap');   // last frame of the previous map (new-map transition)
+    if (snap) { ov.style.background = '#000 center / cover no-repeat url(' + snap + ')'; sessionStorage.removeItem('boomrun.snap'); }
+  } } catch (e) {}</script>
   <div id="fan">
     <button id="cogBtn" title="Settings" aria-label="Settings" aria-expanded="false"><span class="ic" data-icon="cog"></span></button>
     <button class="fanBtn" id="muteBtn" style="--i:0" title="Sound on/off (Ctrl+M)" aria-label="Sound"><span class="ic" data-icon="sound"></span><span class="cap">Sound</span></button>
