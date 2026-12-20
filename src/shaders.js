@@ -57,7 +57,9 @@
       horizon: [0.028, 0.04, 0.075], zenith: [0.004, 0.008, 0.024], ambient: [0.028, 0.038, 0.065] };
     SKY.nightK = NIGHT ? 1 : 0;
     SKY.nightTarget = SKY.nightK;
-    SKY.cover = Math.max(SKY.cover, 0.36);          // enough clear sky for the moon and stars either way
+    // cloud threshold (higher = fewer clouds): the night sky is mostly clear, for the moon and stars
+    SKY.dayL.cover = SKY.cover;
+    SKY.nightL.cover = Math.max(SKY.cover + 0.2, 0.66);
     if (NIGHT) SKY.sun = SKY.nightL.sun.slice();     // smoke self-shadow direction (baked in the fluid pass)
   }
   // current blended lighting, written into the uniforms every frame
@@ -67,7 +69,7 @@
     // the light swings across the sky from the sun to the moon, and dims through a short dusk in between
     const sun = m(D.sun, Nn.sun), l = Math.hypot(sun[0], sun[1], sun[2]) || 1;
     const dusk = 1 - 0.75 * Math.sin(Math.PI * s);
-    return { sun: sun.map((v) => v / l), sunCol: m(D.sunCol, Nn.sunCol).map((v) => v * dusk), horizon: m(D.horizon, Nn.horizon), zenith: m(D.zenith, Nn.zenith), ambient: m(D.ambient, Nn.ambient), k: s };
+    return { cover: D.cover + (Nn.cover - D.cover) * s, sun: sun.map((v) => v / l), sunCol: m(D.sunCol, Nn.sunCol).map((v) => v * dusk), horizon: m(D.horizon, Nn.horizon), zenith: m(D.zenith, Nn.zenith), ambient: m(D.ambient, Nn.ambient), k: s };
   };
   window.SKY = SKY;
   const v3 = (a) => `vec3f(${f(a[0])}, ${f(a[1])}, ${f(a[2])})`;
@@ -1422,7 +1424,7 @@ fn cloudCoverage(xz: vec2f) -> f32 {
   let w = cloudFrame(xz + cloudWind().xz) * ${f(0.00006 * CS.map)} + vec2f(${f(SKY.seed[0])}, ${f(SKY.seed[1])});
   let a = textureSampleLevel(noise3, rsamp, vec3f(w, 0.37), 0.0).r;
   let b = textureSampleLevel(noise3, rsamp, vec3f(w * 3.1 + vec2f(0.3, 0.6), 0.71), 0.0).g;
-  let main = saturate((a * 0.7 + b * 0.3 - ${f(SKY.cover)}) * 2.6);
+  let main = saturate((a * 0.7 + b * 0.3 - G.sky1.w) * 2.6);   // coverage blends with day/night
   // background layer of scattered clouds at a fixed medium scale, so no region of the sky is ever empty
   let w2 = cloudFrame(xz + cloudWind().xz) * 0.00013 + vec2f(${f(SKY.seed[1])}, ${f(SKY.seed[0])});
   let c = textureSampleLevel(noise3, rsamp, vec3f(w2, 0.53), 0.0).r;

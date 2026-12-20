@@ -1987,7 +1987,7 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
     // day <-> night: ease the blend toward the target (about 4 s), then write the blended lighting
     { const S = window.SKY; const step = (dt > 0 ? Math.min(dt, 0.1) : 0) / 4; S.nightK += Math.max(-step, Math.min(step, S.nightTarget - S.nightK)); }
     const lit = window.SKY.lit();
-    u.set([...lit.sun, lit.k], 236); u.set([...lit.sunCol, 0], 240); u.set([...lit.ambient, 0], 244); u.set([...lit.horizon, 0], 248); u.set([...lit.zenith, 0], 252);
+    u.set([...lit.sun, lit.k], 236); u.set([...lit.sunCol, lit.cover], 240); u.set([...lit.ambient, 0], 244); u.set([...lit.horizon, 0], 248); u.set([...lit.zenith, 0], 252);
     u[48] = settings.exposure * writeUniforms.adapt * (1 + 1.1 * lit.k); u[49] = settings.bloom; u[50] = 0; u[51] = scorches.length;
     active.forEach((l, i) => {
       const o = 52 + i * 4;
