@@ -1182,13 +1182,29 @@ window.createGame = function createGame(api) {
     const wasGrounded = car.grounded;
     car.contacts = contacts;
     car.grounded = contacts > 0 || bodyHit;
-    if (wasGrounded && !car.grounded && driving) car.air = { t: 0, pitch: 0, yaw: 0, roll: 0, x0: car.pos[0], z0: car.pos[2] };
+    if (wasGrounded && !car.grounded && driving) {
+      car.air = { t: 0, pitch: 0, yaw: 0, roll: 0, x0: car.pos[0], z0: car.pos[2] };
+      // Clean takeoff: the rear wheels leave the lip after the front ones and kick the nose down, so the
+      // car would dive through the whole flight. Like a well-shaped kicker, the pitch rate at takeoff is set
+      // to follow the arc of the jump (the nose tracks the falling trajectory). Roll and yaw are kept, and
+      // nothing is changed once airborne.
+      const v2 = dot(car.vel, car.vel);
+      if (v2 > 64) {
+        const right = norm(cross(up, fwd));
+        const wArc = scale(cross(car.vel, [0, -9.81, 0]), 1 / v2);   // rotation rate of the velocity direction
+        const pr = dot(car.angVel, right), want = dot(wArc, right);
+        car.angVel = add(car.angVel, scale(right, want - pr));
+      }
+    }
     if (car.air) {
       // land only once all four wheels are down (or the body hits): a 2-wheel touch keeps the jump going
       if (car.air.landing !== undefined) {
         car.air.landing += h;
-        if (contacts === 4 || bodyHit || car.air.landing > 0.35) {
-          if (!SIM_AI) landJump(dot(up, groundNormal(car.pos[0], car.pos[2])), contacts >= 2 && !shellHit);
+        wheels.forEach((w, i) => { if (w.contact) car.air.touched |= 1 << i; });
+        if (shellHit) car.air.shell = true;
+        if (contacts === 4 || shellHit || car.air.landing > 0.35) {   // floor pan bottoming out isn't a crash
+          // on four wheels = all four came down during the landing window and the body never touched
+          if (!SIM_AI) landJump(dot(up, groundNormal(car.pos[0], car.pos[2])), car.air.touched === 15 && !car.air.shell);
           car.air = null;
         }
       } else if (car.grounded) {
@@ -1199,7 +1215,9 @@ window.createGame = function createGame(api) {
         car.air.rearFirst = cw.length > 0 && cw.every((w) => !w.front) && !shellHit;
         car.air.touchUp = dot(up, groundNormal(car.pos[0], car.pos[2]));
         car.air.shell = shellHit;
-        if (contacts === 4 || bodyHit) {
+        car.air.touched = 0;
+        wheels.forEach((w, i) => { if (w.contact) car.air.touched |= 1 << i; });
+        if (contacts === 4 || shellHit) {
           if (!SIM_AI) landJump(dot(up, groundNormal(car.pos[0], car.pos[2])), contacts >= 2 && !shellHit);
           car.air = null;
         }
@@ -1249,6 +1267,7 @@ window.createGame = function createGame(api) {
     const straight = fl > 1e-3 && vl > 2 && (fw[0] * lv[0] + fw[2] * lv[2]) / (fl * vl) > Math.cos(5 * Math.PI / 180);
     const onWheels = (fourWheels && upright > 0.8) || (a.rearFirst && (a.touchUp ?? 0) > Math.cos(20 * Math.PI / 180) && upright > 0.8);
     const smooth = straight && onWheels && !a.shell;
+    window.__lastLand = { ang: +(Math.acos(Math.min(1, Math.max(-1, (fw[0] * lv[0] + fw[2] * lv[2]) / (fl * vl || 1)))) * 180 / Math.PI).toFixed(1), fourWheels, upright: +upright.toFixed(2), rearFirst: a.rearFirst, touchUp: +(a.touchUp ?? 0).toFixed(2), shell: a.shell, touched: a.touched, landing: +(a.landing ?? -1).toFixed(2), t: +a.t.toFixed(2), len: +jumpLen.toFixed(1) };
     if (tricks && smooth) pts = Math.round(pts * 1.25);
     if (onWheels && jumpLen > 4) {
       const jp = Math.round(jumpLen * 10);
