@@ -261,7 +261,7 @@ window.createGame = function createGame(api) {
     if (k === 'f') e.preventDefault();
     if (k === ' ' && !e.repeat) state.cineReq = state.t;   // Space in the air: slow-motion replay of the jump
   });
-  window.addEventListener('keyup', (e) => { keys[e.key.toLowerCase()] = false; });
+  window.addEventListener('keyup', (e) => { const k = e.key.toLowerCase(); keys[k] = false; if (k === ' ') state.cineRelease = true; });
   window.addEventListener('blur', () => { for (const k in keys) keys[k] = false; });
   $('startBtn').addEventListener('click', () => { api.ensureAudio(); start(); });
 
@@ -322,7 +322,7 @@ window.createGame = function createGame(api) {
     ui.querySelectorAll('.t-btn').forEach((b) => {
       const k = b.dataset.k;
       const on = (e) => { if (k === 'hand') state.cineReq = state.t; touch[k] = true; b.classList.add('on'); try { b.setPointerCapture(e.pointerId); } catch (_) { /* ignore */ } e.preventDefault(); };
-      const off = () => { touch[k] = false; b.classList.remove('on'); };
+      const off = () => { if (k === 'hand' && touch[k]) state.cineRelease = true; touch[k] = false; b.classList.remove('on'); };
       b.addEventListener('pointerdown', on);
       b.addEventListener('pointerup', off);
       b.addEventListener('pointercancel', off);
@@ -3221,7 +3221,8 @@ window.createGame = function createGame(api) {
     // Slow motion on demand: Space (or the handbrake button) pressed while airborne. A press just
     // before takeoff (within 0.25 s) still counts, so tapping it on the lip works too.
     if (state.cineReq !== undefined && state.t - state.cineReq > 0.25) state.cineReq = undefined;
-    if (!cine && state.cineReq !== undefined && car.air && state.mode === 'playing' && car.air.t > 0.05) {
+    if (!cine) state.cineRelease = false;
+    if (!cine && state.cineReq !== undefined && car.air && state.mode === 'playing' && car.air.t > 0.05 && (keys[' '] || touch.hand)) {
       const { tRem } = predictAir();
       state.cineReq = undefined;
       if (tRem > 0.35) startCine();
@@ -3232,7 +3233,10 @@ window.createGame = function createGame(api) {
         const p = cine.pet;
         if (cine.landed < 0 && cine.t > 0.3 && (p.bounces >= 1 || p.mode !== 'tumble')) cine.landed = cine.t;
       } else if (!car.air && cine.landed < 0) cine.landed = cine.t;
-      const ending = (cine.landed >= 0 && cine.t - cine.landed > (cine.pet ? 0.9 : 0.5)) || cine.t > (cine.pet ? 4.5 : 6) || state.mode !== 'playing'
+      // Space held = slow motion: letting go mid-air ends the replay straight away
+      const released = state.cineRelease && !cine.pet && cine.landed < 0;
+      state.cineRelease = false;
+      const ending = released || (cine.landed >= 0 && cine.t - cine.landed > (cine.pet ? 0.9 : 0.5)) || cine.t > (cine.pet ? 4.5 : 6) || state.mode !== 'playing'
         || (cine.pet && !pets.includes(cine.pet));
       if (ending) {
         car.camEye = cine.eye.slice(); car.camTarget = cine.target.slice();   // chase cam blends back from here
