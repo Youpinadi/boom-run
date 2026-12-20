@@ -2516,21 +2516,21 @@ fn aces(x: vec3f) -> vec3f {
 
 @fragment fn fs(in: FSOut) -> @location(0) vec4f {
   var c = textureSampleLevel(hdr, samp, in.uv, 0.0).rgb;
-  // Boost speed effect: radial zoom blur toward the edges + a touch of chromatic aberration (center stays sharp)
+  // Boost speed effect: radial zoom blur toward the edges (center stays sharp). No chromatic aberration:
+  // splitting red and blue off the blurred image left coloured ghost edges around bright things.
   let fx = G.params.z;
   if (fx > 0.01) {
     let dc = in.uv - vec2f(0.5, 0.52);
     let edge = smoothstep(0.08, 0.55, length(dc));
     let amt = fx * edge * 0.05;
+    // per-pixel jittered taps: a smooth streak instead of stepped copies of bright edges
+    let j = fract(sin(dot(in.pos.xy, vec2f(12.9898, 78.233))) * 43758.5453);
     var acc = c;
     for (var k = 1; k <= 7; k++) {
-      let o = f32(k) / 7.0 * amt;
+      let o = (f32(k) - j) / 7.0 * amt;
       acc += textureSampleLevel(hdr, samp, in.uv - dc * o, 0.0).rgb;
     }
     c = acc / 8.0;
-    let ca = dc * fx * edge * 0.006;
-    c.r = mix(c.r, textureSampleLevel(hdr, samp, in.uv + ca, 0.0).r, 0.6);
-    c.b = mix(c.b, textureSampleLevel(hdr, samp, in.uv - ca, 0.0).b, 0.6);
   }
   c += textureSampleLevel(bloomTex, samp, in.uv, 0.0).rgb * G.params.y;
   c *= G.params.x;
