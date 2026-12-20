@@ -6,6 +6,8 @@ A WebGPU 4x4 stunt sandbox with real-time volumetric explosions. Drive an off-ro
 
 It needs a browser with WebGPU: Chrome or Edge 113+, or Safari 26+. No dependencies and no build step.
 
+![Slow-motion replay of a barrel roll past an explosion](screenshots/slowmo-stunt.jpg)
+
 ![Explosion at night](screenshots/night-explosion.jpg)
 
 ![Explosions by day](screenshots/day-explosion.jpg)

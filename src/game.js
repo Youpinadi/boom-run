@@ -2752,6 +2752,7 @@ window.createGame = function createGame(api) {
   function camera(dt) {
     if (state.mode === 'menu') return null;
     updateCine(dt);
+    if (window.__camOverride) return window.__camOverride(car);   // debug: inspect the car from any angle
     if (cine) {
       cine.target = cine.target.map((v, i) => v + (car.pos[i] - v) * (1 - Math.exp(-12 * dt)));
       // gentle dolly toward the car while it flies past
@@ -2759,7 +2760,6 @@ window.createGame = function createGame(api) {
       cine.eye = add(cine.eye, scale(toCar, 0.04 * dt));
       return { eye: cine.eye.slice(), target: cine.target.slice() };
     }
-    if (window.__camOverride) return window.__camOverride(car);   // debug: inspect the car from any angle
     const sp = Math.hypot(car.vel[0], car.vel[2]);
     // Airborne: follow the travel direction so flips don't swing the camera around
     const want = !car.grounded && sp > 4 ? [car.vel[0] / sp, 0, car.vel[2] / sp] : car.heading;
