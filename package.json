@@ -1,0 +1,9 @@
+{
+  "name": "boom-run",
+  "version": "0.1.0",
+  "private": true,
+  "description": "WebGPU 4x4 stunt sandbox with real-time volumetric explosions",
+  "scripts": {
+    "start": "python3 serve.py 8123"
+  }
+}

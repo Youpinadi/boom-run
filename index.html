@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <link rel="icon" href="data:,">
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Boom Run" />
+  <meta name="theme-color" content="#07080c" />
+  <title>Boom Run — WebGPU</title>
+  <meta name="claude:search" content="Boom Run is a third-person 4x4 driving game rendered with WebGPU: dodge falling bombs whose red rings mark the impact, while volumetric fireballs and smoke erupt around you. Drive endless rolling hills with ramps, quarter-pipes and banked curves, do flips for stunt points, drift and leave skid marks. Works with keyboard or touch controls on phones." />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <canvas id="scene"></canvas>
+  <div id="fan">
+    <button id="cogBtn" title="Settings" aria-label="Settings" aria-expanded="false"><span class="ic" data-icon="cog"></span></button>
+    <button class="fanBtn" id="muteBtn" style="--i:0" title="Sound on/off (M)" aria-label="Sound"><span class="ic" data-icon="sound"></span><span class="cap">Sound</span></button>
+    <button class="fanBtn" id="newWorldBtn" style="--i:1" title="New terrain (N)" aria-label="New terrain"><span class="ic" data-icon="map"></span><span class="cap">New map</span></button>
+    <button class="fanBtn" id="particlesBtn" style="--i:2" title="Explosion particles (P)" aria-label="Explosion particles"><span class="ic" data-icon="sparkles"></span><span class="cap">Particles</span></button>
+    <button class="fanBtn" id="shakeBtn" style="--i:3" title="Screen shake (K)" aria-label="Screen shake"><span class="ic" data-icon="shake"></span><span class="cap">Shake</span></button>
+    <button class="fanBtn" id="boomQBtn" style="--i:4" title="Explosion quality (G)" aria-label="Explosion quality"><span class="ic" data-icon="burst"></span><span class="cap">Medium</span></button>
+    <button class="fanBtn" id="nightBtn" style="--i:5" title="Night mode (L)" aria-label="Night mode"><span class="ic" data-icon="moon"></span><span class="cap">Day</span></button>
+  </div>
+  <div id="rotate"><div>↻</div><p>Turn your phone sideways to play</p></div>
+  <div id="error" hidden></div>
+
+  <div id="hud" hidden>
+    <div class="hud-top">
+      <div class="hud-block score"><span class="lbl">SCORE</span><span id="hudScore">0</span><span id="hudBest" class="best"></span></div>
+    </div>
+    <div id="dashSlot"></div>
+    <div id="fpsMeter">-- fps</div>
+    <div id="hudBal"><div class="bal-zone"></div><div id="hudBalNeedle"></div><span>BALANCE</span></div>
+    <div id="hudPopup"></div>
+    <div class="hud-keys"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> / arrows drive · <kbd>Shift</kbd> boost · <kbd>F</kbd>/click missiles · <kbd>Space</kbd> handbrake · <kbd>R</kbd> reset</div>
+  </div>
+
+  <div id="overlay" hidden>
+    <h1 id="ovTitle">BOOM RUN</h1>
+    <p id="ovText"></p>
+    <button id="startBtn">Start (Enter)</button>
+    <p class="ov-keys"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> or arrows to drive · <kbd>Shift</kbd> boost · <kbd>F</kbd> or click: missiles · <kbd>Space</kbd> handbrake · scroll to zoom · <kbd>H</kbd> sim settings</p>
+  </div>
+
+  <aside id="panel" class="hidden">
+    <h1>Explosion Sim <small>WebGPU</small></h1>
+    <p class="hint">Click the ground to detonate · drag to orbit · scroll to zoom</p>
+
+    <label>Type
+      <select id="preset">
+        <option value="fireball">Fireball (fuel)</option>
+        <option value="highExplosive">High explosive</option>
+        <option value="thermobaric">Thermobaric</option>
+        <option value="airburst">Airburst</option>
+        <option value="cluster">Cluster</option>
+        <option value="napalm">Napalm</option>
+        <option value="mushroom">Mushroom cloud</option>
+        <option value="dirtGeyser">Dirt geyser</option>
+        <option value="fireColumn">Fire column</option>
+        <option value="fuelDepot">Fuel depot</option>
+        <option value="barrage">Barrage</option>
+        <option value="shockwave">Shockwave</option>
+        <option value="emberBurst">Ember burst</option>
+      </select>
+    </label>
+    <label>Power <span id="powerVal"></span>
+      <input type="range" id="power" min="0.25" max="4" step="0.05" value="1" />
+    </label>
+    <label>Wind <span id="windVal"></span>
+      <input type="range" id="wind" min="-15" max="15" step="0.5" value="2" />
+    </label>
+    <label>Turbulence <span id="turbulenceVal"></span>
+      <input type="range" id="turbulence" min="0" max="16" step="0.5" value="7" />
+    </label>
+    <label>Time scale <span id="timeScaleVal"></span>
+      <input type="range" id="timeScale" min="0.05" max="1" step="0.05" value="1" />
+    </label>
+    <label>Exposure <span id="exposureVal"></span>
+      <input type="range" id="exposure" min="0.2" max="3" step="0.05" value="0.85" />
+    </label>
+    <label>Bloom <span id="bloomVal"></span>
+      <input type="range" id="bloom" min="0" max="1.5" step="0.05" value="0.35" />
+    </label>
+    <label>Quality
+      <select id="quality">
+        <option value="low">Low</option>
+        <option value="medium" selected>Medium</option>
+        <option value="high">High</option>
+      </select>
+    </label>
+    <label class="check"><input type="checkbox" id="boomParticles" checked /> Explosion particles</label>
+    <label class="check"><input type="checkbox" id="sound" checked /> Sound (delayed by distance)</label>
+
+    <div class="buttons">
+      <button id="detonateBtn">Detonate</button>
+      <button id="chainBtn">Chain</button>
+      <button id="clearBtn">Clear</button>
+    </div>
+
+    <p class="keys">
+      <kbd>Space</kbd> random · <kbd>C</kbd> chain · <kbd>1</kbd>–<kbd>3</kbd> type · <kbd>X</kbd> clear · <kbd>H</kbd> hide
+    </p>
+    <p class="stats" id="stats"></p>
+  </aside>
+
+  <script src="src/math.js"></script>
+  <script src="src/shaders.js"></script>
+  <script src="src/fluid.js"></script>
+  <script src="src/dash.js"></script>
+  <script src="src/game.js"></script>
+  <script src="src/main.js"></script>
+</body>
+</html>

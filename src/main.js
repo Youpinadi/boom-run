@@ -1,0 +1,2619 @@
+// Explosion Sim — WebGPU 3D explosion simulator.
+// GPU particles (compute shader), HDR rendering, bloom, ACES tonemapping.
+(async () => {
+  'use strict';
+
+  const errorEl = document.getElementById('error');
+  function fail(msg) {
+    errorEl.innerHTML = msg;
+    errorEl.hidden = false;
+  }
+
+  if (!navigator.gpu) {
+    fail('WebGPU is not available in this browser.<br>Use a recent Chrome, Edge, or Safari (26+), served from <code>localhost</code> or https.');
+    return;
+  }
+  const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+  if (!adapter) { fail('No WebGPU adapter found (GPU blocked or unsupported).'); return; }
+  const PROFILE = /[?&]profile/.test(location.search) && adapter.features.has('timestamp-query');
+  const device = await adapter.requestDevice({ requiredFeatures: PROFILE ? ['timestamp-query'] : [] });
+  device.lost.then((info) => fail('GPU device lost: ' + info.message));
+  device.addEventListener('uncapturederror', (e) => {
+    console.error(e.error.message);
+    fail('WebGPU error:<br><pre>' + e.error.message.replace(/</g, '&lt;') + '</pre>');
+  });
+
+  const canvas = document.getElementById('scene');
+  const context = canvas.getContext('webgpu');
+  const canvasFormat = navigator.gpu.getPreferredCanvasFormat();
+  context.configure({ device, format: canvasFormat, alphaMode: 'opaque' });
+
+  const HDR_FORMAT = 'rgba16float';
+  const DEPTH_FORMAT = 'depth24plus';
+  const MAX_PARTICLES = 1 << 17; // 131,072
+  const PARTICLE_FLOATS = 16;
+  const PARTICLE_BYTES = PARTICLE_FLOATS * 4;
+  const BLOOM_LEVELS = 6;
+
+  // ---------------------------------------------------------------------------
+  // Settings / presets
+  // ---------------------------------------------------------------------------
+  // Phones / tablets: lighter settings (touch UI is set up by the game)
+  const MOBILE = matchMedia('(pointer: coarse)').matches || /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) || /[?&]mobile/.test(location.search);
+  const settings = {
+    preset: 'fireball',
+    power: 1,
+    wind: 2,
+    timeScale: 1,
+    exposure: 0.85,
+    bloom: 0.35,
+    quality: MOBILE ? 'mobile' : 'medium',
+    sound: true,
+    turbulence: 7,
+    boomParticles: true,
+  };
+  try { settings.boomParticles = localStorage.getItem('boomrun.boomParticles') === '1'; } catch (e) { settings.boomParticles = false; }   // off unless turned on
+  settings.sound = false;   // muted by default; the choice is remembered
+  try { settings.sound = localStorage.getItem('boomrun.muted') === '0'; } catch (e) { /* storage blocked */ }
+
+  // grid: cells across the 72 m domain width; jacobi: pressure iterations; steps: max ray-march steps
+  const QUALITY = {
+    mobile: { count: 0.25, res: Math.min(devicePixelRatio, 1.3), grid: 64, jacobi: 12, steps: 110, stepScale: 1.1, volScale: 0.5 },
+    low: { count: 0.35, res: 1, grid: 64, jacobi: 14, steps: 140, stepScale: 1.0, volScale: 0.5 },
+    medium: { count: 0.5, res: Math.min(devicePixelRatio, 1.25), grid: 96, jacobi: 20, steps: 220, stepScale: 0.85, volScale: 0.5 },
+    high: { count: 0.75, res: Math.min(devicePixelRatio, 2), grid: 128, jacobi: 28, steps: 320, stepScale: 0.8, volScale: 0.5 },
+  };
+
+  // Explosion quality (smoke/fire simulation and its rendering), separate from the overall quality
+  const BOOMQ = {
+    low: { label: 'Low', grid: 64, jacobi: 12, steps: 120, stepScale: 1.1, volScale: 0.4 },
+    medium: { label: 'Medium', grid: 96, jacobi: 20, steps: 220, stepScale: 0.85, volScale: 0.5 },
+    high: { label: 'High', grid: 128, jacobi: 28, steps: 320, stepScale: 0.8, volScale: 0.5 },
+    ultra: { label: 'Ultra', grid: 144, jacobi: 34, steps: 420, stepScale: 0.7, volScale: 0.65 },
+  };
+  const BOOMQ_ORDER = ['low', 'medium', 'high', 'ultra'];
+  try { const v = localStorage.getItem('boomrun.boomQ'); if (BOOMQ[v]) settings.boomQ = v; } catch (e) { /* storage blocked */ }
+  if (!settings.boomQ) settings.boomQ = MOBILE ? 'low' : 'medium';
+  const fluidQ = () => BOOMQ[settings.boomQ];
+
+  // Volumetric part: radius (m), fuel, soot, blast speed (m/s). Particle part: sparks, debris.
+  const PRESETS = {
+    fireball: { radius: 8, fuel: 1.6, soot: 1.0, blast: 22, crater: [0.55, 0.7], sparks: 500, debris: 100, light: 1.0, scorch: 1.0 },
+    highExplosive: { radius: 6, fuel: 0.7, soot: 0.8, blast: 40, crater: [1.0, 2.6], sparks: 2200, debris: 550, light: 1.3, scorch: 1.2 },
+    thermobaric: { radius: 10.5, fuel: 2.4, soot: 1.2, blast: 30, crater: [0.6, 1.6], sparks: 900, debris: 220, light: 1.8, scorch: 1.5 },
+    // Detonates high above the ground: fireball in the air, shockwave + dust skirt below, no crater
+    airburst: { radius: 7, fuel: 1.2, soot: 0.7, blast: 34, crater: [0, 0], sparks: 1600, debris: 0, light: 1.5, scorch: 0.4, air: 13 },
+    // Small central pop, then bomblets ripple across the area
+    cluster: { radius: 4, fuel: 0.6, soot: 0.6, blast: 30, crater: [0.8, 1.0], sparks: 700, debris: 150, light: 0.9, scorch: 0.8, cluster: 7 },
+    // Burning fuel splashed in a line: low, rolling, very sooty, long scorch
+    napalm: { radius: 6, fuel: 3.2, soot: 1.7, blast: 9, crater: [0.3, 0.2], sparks: 250, debris: 20, light: 1.6, scorch: 1.8, line: 5 },
+    // Huge slow fireball that lifts into a mushroom cloud
+    napalmBlob: { radius: 5, fuel: 3.0, soot: 1.8, blast: 7, crater: [0, 0], sparks: 120, debris: 0, light: 0.8, scorch: 1.6 },
+    // Buried charge: a tall column of earth thrown straight up, barely any fire
+    dirtGeyser: { radius: 5, fuel: 0.1, soot: 0.25, blast: 34, crater: [0.9, 2.2], sparks: 150, debris: 900, light: 0.35, scorch: 0.5,
+      heat: 0.15, dirt: 3.2, stretch: 3.2, ring: 1.6, debrisUp: 1 },
+    // Gas jet: a narrow pillar of fire roaring upward
+    fireColumn: { radius: 4.5, fuel: 3.0, soot: 0.7, blast: 14, crater: [0.4, 0.5], sparks: 400, debris: 40, light: 1.7, scorch: 1.4,
+      heat: 1.4, stretch: 3.8, ring: 0.4 },
+    // Fuel depot: a fireball, then secondary tanks cooking off one after another
+    fuelDepot: { radius: 7, fuel: 2.2, soot: 1.4, blast: 20, crater: [0.5, 0.6], sparks: 600, debris: 160, light: 1.5, scorch: 1.6, secondaries: 4 },
+    // Walking barrage: a row of shells landing one after another
+    barrage: { radius: 3, fuel: 0.4, soot: 0.5, blast: 20, crater: [0.6, 0.6], sparks: 300, debris: 100, light: 0.6, scorch: 0.6, walk: 6 },
+    // Shockwave: a low flash and a huge rolling dust ring
+    shockwave: { radius: 6, fuel: 0.3, soot: 0.3, blast: 55, crater: [0.7, 1.0], sparks: 900, debris: 250, light: 1.2, scorch: 0.8,
+      heat: 0.6, dirt: 0.6, ring: 3.5 },
+    // Fireworks-like burst: bright embers raining down in long arcs
+    emberBurst: { radius: 4, fuel: 0.7, soot: 0.5, blast: 18, crater: [0, 0], sparks: 300, debris: 0, light: 1.4, scorch: 0.3, air: 16,
+      embers: 420 },
+    mushroom: { radius: 13, fuel: 2.8, soot: 1.5, blast: 26, crater: [0.7, 2.2], sparks: 1200, debris: 300, light: 2.4, scorch: 1.8, lift: 1 },
+  };
+
+  // Simulation domain (meters): x,z in [-48, 48], y in [0, ~80]
+  const DOMAIN = { min: [-48, 0, -48], width: 96, height: 80 };   // min.xz follows the player
+  const domainCenter = () => [DOMAIN.min[0] + DOMAIN.width / 2, DOMAIN.min[2] + DOMAIN.width / 2];
+
+  const rand = (a, b) => a + Math.random() * (b - a);
+  const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+
+  // ---------------------------------------------------------------------------
+  // Noise texture: tileable value-noise fBm, 4 channels (r, g fBm; b billow; a fBm)
+  // ---------------------------------------------------------------------------
+  function createNoiseTexture(size) {
+    function hash(x, y, s) {
+      let h = (x * 374761393 + y * 668265263 + s * 1442695041) | 0;
+      h = Math.imul(h ^ (h >>> 13), 1274126177);
+      h ^= h >>> 16;
+      return (h >>> 0) / 4294967295;
+    }
+    function vnoise(x, y, period, s) {
+      const xi = Math.floor(x), yi = Math.floor(y);
+      const xf = x - xi, yf = y - yi;
+      const u = xf * xf * (3 - 2 * xf), v = yf * yf * (3 - 2 * yf);
+      const x0 = ((xi % period) + period) % period, x1 = (x0 + 1) % period;
+      const y0 = ((yi % period) + period) % period, y1 = (y0 + 1) % period;
+      const a = hash(x0, y0, s), b = hash(x1, y0, s), c = hash(x0, y1, s), d = hash(x1, y1, s);
+      return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
+    }
+
+    const levels = [];
+    let data = new Uint8Array(size * size * 4);
+    const baseFreq = [4, 6, 4, 8];
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        for (let ch = 0; ch < 4; ch++) {
+          let sum = 0, amp = 0.5, norm = 0, freq = baseFreq[ch];
+          for (let o = 0; o < 5; o++) {
+            let n = vnoise((x / size) * freq, (y / size) * freq, freq, ch * 97 + o * 13);
+            if (ch === 2) n = 1 - Math.abs(n * 2 - 1);
+            sum += n * amp; norm += amp; amp *= 0.5; freq *= 2;
+          }
+          const v = clamp((sum / norm - 0.5) * 1.7 + 0.5, 0, 1);
+          data[(y * size + x) * 4 + ch] = Math.round(v * 255);
+        }
+      }
+    }
+    levels.push({ data, size });
+    // Box-filtered mip chain
+    let s = size;
+    while (s > 1) {
+      const ns = s >> 1;
+      const nd = new Uint8Array(ns * ns * 4);
+      for (let y = 0; y < ns; y++) {
+        for (let x = 0; x < ns; x++) {
+          for (let ch = 0; ch < 4; ch++) {
+            const i = (sx, sy) => data[((sy) * s + sx) * 4 + ch];
+            nd[(y * ns + x) * 4 + ch] =
+              (i(2 * x, 2 * y) + i(2 * x + 1, 2 * y) + i(2 * x, 2 * y + 1) + i(2 * x + 1, 2 * y + 1)) >> 2;
+          }
+        }
+      }
+      levels.push({ data: nd, size: ns });
+      data = nd; s = ns;
+    }
+
+    const tex = device.createTexture({
+      size: [size, size],
+      format: 'rgba8unorm',
+      mipLevelCount: levels.length,
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+    });
+    levels.forEach((l, mip) => {
+      device.queue.writeTexture({ texture: tex, mipLevel: mip }, l.data, { bytesPerRow: l.size * 4 }, [l.size, l.size]);
+    });
+    return tex;
+  }
+
+  const noiseTex = createNoiseTexture(256);
+
+  // Tileable 3D Worley "billow" noise for sub-grid pyroclastic detail
+  function createNoise3D(N) {
+    function h(x, y, z, s) {
+      let v = (x * 73856093) ^ (y * 19349663) ^ (z * 83492791) ^ (s * 2654435761);
+      v = Math.imul(v ^ (v >>> 15), 2246822519);
+      v = Math.imul(v ^ (v >>> 13), 3266489917);
+      return ((v ^ (v >>> 16)) >>> 0) / 4294967296;
+    }
+    function worley(cells, seed) {
+      const pts = new Float32Array(cells * cells * cells * 3);
+      for (let i = 0, z = 0; z < cells; z++) for (let y = 0; y < cells; y++) for (let x = 0; x < cells; x++, i += 3) {
+        pts[i] = h(x, y, z, seed); pts[i + 1] = h(x, y, z, seed + 1); pts[i + 2] = h(x, y, z, seed + 2);
+      }
+      const out = new Float32Array(N * N * N);
+      const sc = cells / N;
+      let o = 0;
+      for (let z = 0; z < N; z++) for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+        const px = (x + 0.5) * sc, py = (y + 0.5) * sc, pz = (z + 0.5) * sc;
+        const cx = Math.floor(px), cy = Math.floor(py), cz = Math.floor(pz);
+        let best = 9;
+        for (let dz = -1; dz <= 1; dz++) for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+          const ix = cx + dx, iy = cy + dy, iz = cz + dz;
+          const wx = (ix + cells) % cells, wy = (iy + cells) % cells, wz = (iz + cells) % cells;
+          const k = ((wz * cells + wy) * cells + wx) * 3;
+          const ddx = ix + pts[k] - px, ddy = iy + pts[k + 1] - py, ddz = iz + pts[k + 2] - pz;
+          const d = ddx * ddx + ddy * ddy + ddz * ddz;
+          if (d < best) best = d;
+        }
+        out[o++] = Math.min(1, Math.sqrt(best));
+      }
+      return out;
+    }
+    const w1 = worley(4, 11), w2 = worley(8, 23), w3 = worley(16, 37), w4 = worley(32, 51);
+    const data = new Uint8Array(N * N * N * 4);
+    for (let i = 0; i < N * N * N; i++) {
+      const a = 1 - (w1[i] * 0.6 + w2[i] * 0.27 + w3[i] * 0.13);
+      const b = 1 - (w2[i] * 0.5 + w3[i] * 0.33 + w4[i] * 0.17);
+      data[i * 4] = Math.round(clamp((a - 0.25) * 1.7, 0, 1) * 255);
+      data[i * 4 + 1] = Math.round(clamp((b - 0.25) * 1.7, 0, 1) * 255);
+      data[i * 4 + 2] = 0;
+      data[i * 4 + 3] = 255;
+    }
+    const tex = device.createTexture({
+      size: [N, N, N], dimension: '3d', format: 'rgba8unorm',
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+    });
+    device.queue.writeTexture({ texture: tex }, data, { bytesPerRow: N * 4, rowsPerImage: N }, [N, N, N]);
+    return tex;
+  }
+  const noise3Tex = createNoise3D(64);
+  const repeatSampler3 = device.createSampler({
+    addressModeU: 'repeat', addressModeV: 'repeat', addressModeW: 'repeat',
+    magFilter: 'linear', minFilter: 'linear',
+  });
+  const linearClamp3 = device.createSampler({
+    addressModeU: 'clamp-to-edge', addressModeV: 'clamp-to-edge', addressModeW: 'clamp-to-edge',
+    magFilter: 'linear', minFilter: 'linear',
+  });
+  const repeatSampler = device.createSampler({
+    addressModeU: 'repeat', addressModeV: 'repeat',
+    magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear', maxAnisotropy: 8,
+  });
+  const clampSampler = device.createSampler({
+    addressModeU: 'clamp-to-edge', addressModeV: 'clamp-to-edge',
+    magFilter: 'linear', minFilter: 'linear',
+  });
+
+  // ---------------------------------------------------------------------------
+  // Buffers
+  // ---------------------------------------------------------------------------
+  const UNIFORM_FLOATS = 204;
+  const meshCenter = [0, 0];
+  const uniforms = new Float32Array(UNIFORM_FLOATS);
+  const uniformBuf = device.createBuffer({
+    size: UNIFORM_FLOATS * 4,
+    usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+  });
+  const particleBuf = device.createBuffer({
+    size: MAX_PARTICLES * PARTICLE_BYTES,
+    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+  });
+
+  // ---------------------------------------------------------------------------
+  // Pipelines
+  // ---------------------------------------------------------------------------
+  const mod = (code, label) => device.createShaderModule({ code, label });
+  const S = window.SHADERS;
+  if (MOBILE) {
+    // Lighter terrain mesh and cloud march on phones
+    S.ground = S.ground.replace('const TER_N = 512u;', 'const TER_N = 256u;');
+    S.fluid.volume = S.fluid.volume.replace('let N = 56;', 'let N = 32;');
+    for (const k of ['ground', 'print', 'shiftT']) S[k] = S[k].replace('const TRK_N = 2048u;', 'const TRK_N = 1024u;');
+    for (const k of ['ground', 'waves', 'shiftW']) S[k] = S[k].replace('const WAVE_N = 256u;', 'const WAVE_N = 128u;');
+    for (const k of ['grassBuild', 'grassDraw']) {
+      S[k] = S[k].replace('const GRASS_N = 560u;', 'const GRASS_N = 256u;').replace('const GRASS_SP = 0.13;', 'const GRASS_SP = 0.24;')
+        .replace('const GRASS_MAX = 240000u;', 'const GRASS_MAX = 50000u;');
+    }
+  }
+
+  const simPipeline = device.createComputePipeline({
+    layout: 'auto',
+    compute: { module: mod(S.simulate, 'simulate'), entryPoint: 'main' },
+  });
+  // ---------------------------------------------------------------------------
+  // Unbounded terrain. Everything is grids that follow the player:
+  //   near: 512^2 baked base heights over 160 m + 512^2 crater displacements (same grid)
+  //   far:  1024^2 baked base heights over 6.4 km
+  // The 4-float header of baseBuf holds the near / far centers, read by every shader.
+  // ---------------------------------------------------------------------------
+  const HM_N = 512, HM_EXT = 160, TER_N = MOBILE ? 256 : 512;
+  // Terrain index buffer, grouped in TCH x TCH-quad chunks (row-major) so chunks outside the view
+  // can be skipped: the mesh surrounds the camera, so about half of it is behind
+  const TCH = 32, TCHN = TER_N / TCH;
+  const terrainIB = (() => {
+    const W = TER_N + 1;
+    const ib = new Uint32Array(TER_N * TER_N * 6);
+    let k = 0;
+    for (let cz = 0; cz < TCHN; cz++) for (let cx = 0; cx < TCHN; cx++)
+      for (let z = cz * TCH; z < cz * TCH + TCH; z++) for (let x = cx * TCH; x < cx * TCH + TCH; x++) {
+        const a = z * W + x, b = a + 1, c = a + W + 1, d = a + W;
+        ib[k++] = a; ib[k++] = b; ib[k++] = c; ib[k++] = a; ib[k++] = c; ib[k++] = d;
+      }
+    const buf = device.createBuffer({ size: ib.byteLength, usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST });
+    device.queue.writeBuffer(buf, 0, ib);
+    return buf;
+  })();
+  // CPU mirror of the shader's warp(): grid coordinate -1..1 -> meters from the mesh center
+  const warpM = (u) => {
+    const a = Math.abs(u), INNER = 0.55, IH = 90, OH = 2600;
+    const m = a < INNER ? a / INNER * IH : IH + (Math.exp((a - INNER) / (1 - INNER) * 5) - 1) / (Math.exp(5) - 1) * (OH - IH);
+    return Math.sign(u) * m;
+  };
+  const chunkSpan = [];
+  for (let i = 0; i <= TCHN; i++) chunkSpan.push(warpM(i * TCH / TER_N * 2 - 1));
+  // visible chunks -> merged [firstIndex, count] runs
+  const terrainRuns = [];
+  function cullTerrain(vp) {
+    terrainRuns.length = 0;
+    const Y0 = -120, Y1 = 520;                       // generous height range (hills, mountains)
+    const per = TCH * TCH * 6;
+    let runStart = -1;
+    const out = (x, y, z) => {
+      const cx = vp[0] * x + vp[4] * y + vp[8] * z + vp[12], cy = vp[1] * x + vp[5] * y + vp[9] * z + vp[13];
+      const cz = vp[2] * x + vp[6] * y + vp[10] * z + vp[14], cw = vp[3] * x + vp[7] * y + vp[11] * z + vp[15];
+      return (cx < -cw ? 1 : 0) | (cx > cw ? 2 : 0) | (cy < -cw ? 4 : 0) | (cy > cw ? 8 : 0) | (cz < 0 ? 16 : 0) | (cz > cw ? 32 : 0);
+    };
+    for (let cz = 0; cz < TCHN; cz++) for (let cx = 0; cx < TCHN; cx++) {
+      const x0 = meshCenter[0] + chunkSpan[cx], x1 = meshCenter[0] + chunkSpan[cx + 1];
+      const z0 = meshCenter[1] + chunkSpan[cz], z1 = meshCenter[1] + chunkSpan[cz + 1];
+      let all = 63;
+      for (const x of [x0, x1]) for (const y of [Y0, Y1]) for (const z of [z0, z1]) all &= out(x, y, z);
+      const idx = cz * TCHN + cx;
+      if (!all) { if (runStart < 0) runStart = idx; }
+      else if (runStart >= 0) { terrainRuns.push([runStart * per, (idx - runStart) * per]); runStart = -1; }
+    }
+    if (runStart >= 0) terrainRuns.push([runStart * per, (TCHN * TCHN - runStart) * per]);
+  }
+  const FAR_N = 1024, FAR_EXT = 6400;
+  const HDR = 4;
+  const NEAR_TEXEL = HM_EXT / HM_N;           // 0.3125 m
+  const FAR_TEXEL = FAR_EXT / FAR_N;          // 6.25 m
+  const terrain = { near: [0, 0], far: [0, 0] };
+
+  const heightBuf = device.createBuffer({
+    size: HM_N * HM_N * 4,
+    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
+  });
+  const heightTmp = device.createBuffer({
+    size: HM_N * HM_N * 4,
+    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
+  });
+  const WOFF = HDR + HM_N * HM_N + FAR_N * FAR_N;   // water level layer (fine grid)
+  const baseBuf = device.createBuffer({
+    size: (WOFF + HM_N * HM_N) * 4,
+    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,
+  });
+
+  const bakeModule = mod(S.bake, 'bake');
+  const bakeNearPipeline = device.createComputePipeline({ layout: 'auto', compute: { module: bakeModule, entryPoint: 'bakeNear' } });
+  const bakeFarPipeline = device.createComputePipeline({ layout: 'auto', compute: { module: bakeModule, entryPoint: 'bakeFar' } });
+  const bakeBG = (pl) => device.createBindGroup({ layout: pl.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: baseBuf } }] });
+  const bakeNearBG = bakeBG(bakeNearPipeline), bakeFarBG = bakeBG(bakeFarPipeline);
+
+  const shiftU = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  const shiftHPipeline = device.createComputePipeline({ layout: 'auto', compute: { module: mod(S.shiftH, 'shiftH'), entryPoint: 'main' } });
+  const shiftHBG = device.createBindGroup({
+    layout: shiftHPipeline.getBindGroupLayout(0),
+    entries: [
+      { binding: 0, resource: { buffer: shiftU } },
+      { binding: 1, resource: { buffer: heightBuf } },
+      { binding: 2, resource: { buffer: heightTmp } },
+    ],
+  });
+
+  // CPU copies (for car physics and camera), each tagged with the center it was read at
+  const cpu = {
+    base: new Float32Array(HM_N * HM_N), baseC: [0, 0],
+    crater: new Float32Array(HM_N * HM_N), craterC: [0, 0],
+    far: new Float32Array(FAR_N * FAR_N), farC: [0, 0],
+    water: new Float32Array(HM_N * HM_N).fill(-1e4),
+  };
+  function readback(buffer, offset, size, onData) {
+    const staging = device.createBuffer({ size, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+    const enc = device.createCommandEncoder();
+    enc.copyBufferToBuffer(buffer, offset, staging, 0, size);
+    device.queue.submit([enc.finish()]);
+    return staging.mapAsync(GPUMapMode.READ).then(() => {
+      onData(new Float32Array(staging.getMappedRange()));
+      staging.unmap();
+      staging.destroy();
+    });
+  }
+
+  function sampleCpu(arr, n, ext, c, x, z) {
+    const gx = clamp(((x - c[0]) / ext + 0.5) * n - 0.5, 0, n - 1.001);
+    const gz = clamp(((z - c[1]) / ext + 0.5) * n - 0.5, 0, n - 1.001);
+    const ix = Math.floor(gx), iz = Math.floor(gz), fx = gx - ix, fz = gz - iz;
+    const i0 = iz * n + ix, i1 = i0 + n;
+    return (arr[i0] * (1 - fx) + arr[i0 + 1] * fx) * (1 - fz) + (arr[i1] * (1 - fx) + arr[i1 + 1] * fx) * fz;
+  }
+  function cpuHeightAt(x, z) {
+    const lim = HM_EXT / 2 - 12;
+    if (Math.abs(x - cpu.baseC[0]) < lim && Math.abs(z - cpu.baseC[1]) < lim) {
+      return sampleCpu(cpu.base, HM_N, HM_EXT, cpu.baseC, x, z) + sampleCpu(cpu.crater, HM_N, HM_EXT, cpu.craterC, x, z);
+    }
+    return sampleCpu(cpu.far, FAR_N, FAR_EXT, cpu.farC, x, z);
+  }
+
+  // Water surface level at (x, z), or -1e4 where there's no water (fine grid only)
+  // ---- Puddles reshaped by the car: tires part the water (leaving wet mud) and spill a thin film around.
+  // Edits go into the CPU copy of the water layer and are uploaded row by row; they are re-applied after
+  // the fine grid re-centers (which re-bakes the water from scratch).
+  const waterStamps = [];
+  function stampWaterCpu(st) {
+    const c = cpu.baseC, tex = HM_EXT / HM_N;
+    const gx0 = ((st.x - c[0]) / HM_EXT + 0.5) * HM_N - 0.5, gz0 = ((st.z - c[1]) / HM_EXT + 0.5) * HM_N - 0.5;
+    const R = (st.r * 1.9) / tex;
+    const x0 = Math.max(0, Math.floor(gx0 - R)), x1 = Math.min(HM_N - 1, Math.ceil(gx0 + R));
+    const z0 = Math.max(0, Math.floor(gz0 - R)), z1 = Math.min(HM_N - 1, Math.ceil(gz0 + R));
+    if (x0 > x1 || z0 > z1) return null;
+    for (let iz = z0; iz <= z1; iz++) for (let ix = x0; ix <= x1; ix++) {
+      const d = Math.hypot((ix - gx0) * tex, (iz - gz0) * tex);
+      const i = iz * HM_N + ix;
+      const g = cpu.base[i] + cpu.crater[i], wl = cpu.water[i];
+      if (d < st.r) {
+        if (wl > -1e3) {   // parted: the tire pushes the water aside down to the mud
+          const f = 1 - Math.max(0, (d / st.r - 0.7) / 0.3);
+          cpu.water[i] = Math.min(wl, wl + (g - 0.035 - wl) * f, wl - st.dip * f);
+        }
+      } else if (d < st.r * 1.9 && g < st.level + 0.07) {
+        const f = 1 - (d - st.r) / (st.r * 0.9);
+        cpu.water[i] = Math.max(wl, Math.min(st.level + 0.01, g + 0.014 * f));         // spilled film
+      }
+    }
+    return [x0, x1, z0, z1];
+  }
+  function stampWater(x, z, r, level, dip) {
+    const st = { x, z, r, level, dip };
+    waterStamps.push(st);
+    if (waterStamps.length > 900) waterStamps.shift();
+    const box = stampWaterCpu(st);
+    if (!box) return;
+    const [x0, x1, z0, z1] = box;
+    for (let iz = z0; iz <= z1; iz++) {
+      const i = iz * HM_N + x0;
+      device.queue.writeBuffer(baseBuf, (WOFF + i) * 4, cpu.water, i, x1 - x0 + 1);
+    }
+  }
+  function reapplyWaterStamps() {
+    if (!waterStamps.length) return;
+    for (const st of waterStamps) stampWaterCpu(st);
+    device.queue.writeBuffer(baseBuf, WOFF * 4, cpu.water);
+  }
+  function cpuWaterAt(x, z) {
+    const lim = HM_EXT / 2 - 3;
+    if (Math.abs(x - cpu.baseC[0]) > lim || Math.abs(z - cpu.baseC[1]) > lim) return -1e4;
+    return sampleCpu(cpu.water, HM_N, HM_EXT, cpu.baseC, x, z);
+  }
+
+  // Re-center the terrain grids on (fx, fz) when the player gets far from their centers.
+  function recenterTerrain(fx, fz, force = false) {
+    const nearSnap = NEAR_TEXEL * 32, farSnap = FAR_TEXEL * 64;
+    const moveNear = force || Math.max(Math.abs(fx - terrain.near[0]), Math.abs(fz - terrain.near[1])) > 28;
+    const moveFar = force || Math.max(Math.abs(fx - terrain.far[0]), Math.abs(fz - terrain.far[1])) > 700;
+    if (!moveNear && !moveFar) return;
+
+    const enc = device.createCommandEncoder();
+    if (moveNear) {
+      const nc = [Math.round(fx / nearSnap) * nearSnap, Math.round(fz / nearSnap) * nearSnap];
+      const off = [Math.round((nc[0] - terrain.near[0]) / NEAR_TEXEL), Math.round((nc[1] - terrain.near[1]) / NEAR_TEXEL)];
+      device.queue.writeBuffer(shiftU, 0, new Float32Array([off[0], off[1], 0, 0]));
+      const cp = enc.beginComputePass();
+      cp.setPipeline(shiftHPipeline);
+      cp.setBindGroup(0, shiftHBG);
+      cp.dispatchWorkgroups(HM_N / 16, HM_N / 16);
+      cp.end();
+      enc.copyBufferToBuffer(heightTmp, 0, heightBuf, 0, HM_N * HM_N * 4);
+      terrain.near = nc;
+    }
+    if (moveFar) terrain.far = [Math.round(fx / farSnap) * farSnap, Math.round(fz / farSnap) * farSnap];
+    device.queue.writeBuffer(baseBuf, 0, new Float32Array([...terrain.near, ...terrain.far]));
+    const cp = enc.beginComputePass();
+    if (moveNear) { cp.setPipeline(bakeNearPipeline); cp.setBindGroup(0, bakeNearBG); cp.dispatchWorkgroups(HM_N / 16, HM_N / 16); }
+    if (moveFar) { cp.setPipeline(bakeFarPipeline); cp.setBindGroup(0, bakeFarBG); cp.dispatchWorkgroups(FAR_N / 16, FAR_N / 16); }
+    cp.end();
+    device.queue.submit([enc.finish()]);
+
+    const jobs = [];
+    if (moveNear) {
+      const c = terrain.near.slice();
+      jobs.push(readback(baseBuf, HDR * 4, HM_N * HM_N * 4, (d) => { cpu.base.set(d); cpu.baseC = c; }));
+      jobs.push(readback(baseBuf, WOFF * 4, HM_N * HM_N * 4, (d) => { cpu.water.set(d); reapplyWaterStamps(); }));
+      jobs.push(readback(heightBuf, 0, HM_N * HM_N * 4, (d) => { cpu.crater.set(d); cpu.craterC = c; }));
+    }
+    if (moveFar) {
+      const c = terrain.far.slice();
+      jobs.push(readback(baseBuf, (HDR + HM_N * HM_N) * 4, FAR_N * FAR_N * 4, (d) => { cpu.far.set(d); cpu.farC = c; }));
+    }
+    return Promise.all(jobs);
+  }
+  await recenterTerrain(0, 0, true);
+
+  // Crater heightmap readback: refreshed whenever craters change
+  let craterDirty = false, craterReadPending = false;
+  const craterStaging = device.createBuffer({ size: HM_N * HM_N * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+
+  const craterU = new Float32Array(36);
+  const craterBuf = device.createBuffer({ size: craterU.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  const craterPipeline = device.createComputePipeline({
+    layout: 'auto',
+    compute: { module: mod(S.crater, 'crater'), entryPoint: 'main' },
+  });
+  const craterBG = device.createBindGroup({
+    layout: craterPipeline.getBindGroupLayout(0),
+    entries: [
+      { binding: 0, resource: { buffer: craterBuf } },
+      { binding: 1, resource: { buffer: heightBuf } },
+      { binding: 2, resource: { buffer: baseBuf } },
+    ],
+  });
+
+  const simBG = device.createBindGroup({
+    layout: simPipeline.getBindGroupLayout(0),
+    entries: [
+      { binding: 0, resource: { buffer: uniformBuf } },
+      { binding: 1, resource: { buffer: particleBuf } },
+      { binding: 2, resource: { buffer: heightBuf } },
+      { binding: 3, resource: { buffer: baseBuf } },
+    ],
+  });
+
+  const depthAlways = { format: DEPTH_FORMAT, depthWriteEnabled: false, depthCompare: 'always' };
+
+  const skyModule = mod(S.sky, 'sky');
+  const skyPipeline = device.createRenderPipeline({
+    layout: 'auto',
+    vertex: { module: skyModule, entryPoint: 'vs' },
+    fragment: { module: skyModule, entryPoint: 'fs', targets: [{ format: HDR_FORMAT }] },
+    depthStencil: depthAlways,
+  });
+  const skyBG = device.createBindGroup({
+    layout: skyPipeline.getBindGroupLayout(0),
+    entries: [{ binding: 0, resource: { buffer: uniformBuf } }],
+  });
+
+  const groundModule = mod(S.ground, 'ground');
+  const makeGroundPipeline = (entryPoint) => device.createRenderPipeline({
+    layout: 'auto',
+    vertex: { module: groundModule, entryPoint },
+    fragment: { module: groundModule, entryPoint: 'fs', targets: [{ format: HDR_FORMAT }] },
+    primitive: { cullMode: 'none' },
+    depthStencil: { format: DEPTH_FORMAT, depthWriteEnabled: true, depthCompare: 'less' },
+  });
+  const terrainPipeline = makeGroundPipeline('vsTerrain');
+  let terrainBG = null; // created in createSim() (they need the smoke volume for shadows)
+
+  // Instanced meshes: unit box, unit cylinder (axis along X), plus the car model's primitives
+  // The model ships as JSON (converted from Kenney's CC0 GLB) so any static host can serve it
+  const carGLB = await (await fetch('assets/suv.json')).json();
+  function buildMeshes() {
+    const v = [], idx = [];
+    const face = (n, u, w) => {
+      const base = v.length / 6;
+      for (const [a, b] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
+        v.push(0.5 * (n[0] + a * u[0] + b * w[0]), 0.5 * (n[1] + a * u[1] + b * w[1]), 0.5 * (n[2] + a * u[2] + b * w[2]), ...n);
+      }
+      idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
+    };
+    face([1, 0, 0], [0, 1, 0], [0, 0, 1]); face([-1, 0, 0], [0, 0, 1], [0, 1, 0]);
+    face([0, 1, 0], [0, 0, 1], [1, 0, 0]); face([0, -1, 0], [1, 0, 0], [0, 0, 1]);
+    face([0, 0, 1], [1, 0, 0], [0, 1, 0]); face([0, 0, -1], [0, 1, 0], [1, 0, 0]);
+    const boxIndexCount = idx.length;
+    // finely subdivided unit box: underbody plates that bend with the body dents
+    const plateBase = v.length / 6, plateFirst = idx.length, PN = 12;
+    const faceN = (n, u, w) => {
+      const b0 = v.length / 6 - plateBase;
+      for (let j = 0; j <= PN; j++) for (let i = 0; i <= PN; i++) {
+        const a = i / PN * 2 - 1, b = j / PN * 2 - 1;
+        v.push(0.5 * (n[0] + a * u[0] + b * w[0]), 0.5 * (n[1] + a * u[1] + b * w[1]), 0.5 * (n[2] + a * u[2] + b * w[2]), ...n);
+      }
+      for (let j = 0; j < PN; j++) for (let i = 0; i < PN; i++) {
+        const q = b0 + j * (PN + 1) + i;
+        idx.push(q, q + 1, q + PN + 2, q, q + PN + 2, q + PN + 1);
+      }
+    };
+    faceN([1, 0, 0], [0, 1, 0], [0, 0, 1]); faceN([-1, 0, 0], [0, 0, 1], [0, 1, 0]);
+    faceN([0, 1, 0], [0, 0, 1], [1, 0, 0]); faceN([0, -1, 0], [1, 0, 0], [0, 0, 1]);
+    faceN([0, 0, 1], [1, 0, 0], [0, 1, 0]); faceN([0, 0, -1], [0, 1, 0], [1, 0, 0]);
+    const plateCount = idx.length - plateFirst;
+    const cylBaseVertex = v.length / 6;
+    const cylFirstIndex = idx.length;
+    const SEG = 20;
+    const cv = [];
+    for (let i = 0; i <= SEG; i++) {                       // side
+      const a = (i / SEG) * Math.PI * 2, y = Math.cos(a) * 0.5, z = Math.sin(a) * 0.5;
+      cv.push([-0.5, y, z, 0, y * 2, z * 2], [0.5, y, z, 0, y * 2, z * 2]);
+    }
+    const ci = [];
+    for (let i = 0; i < SEG; i++) { const b = i * 2; ci.push(b, b + 2, b + 1, b + 1, b + 2, b + 3); }
+    for (const sx of [-0.5, 0.5]) {                          // caps
+      const c = cv.length;
+      cv.push([sx, 0, 0, Math.sign(sx), 0, 0]);
+      for (let i = 0; i <= SEG; i++) {
+        const a = (i / SEG) * Math.PI * 2;
+        cv.push([sx, Math.cos(a) * 0.5, Math.sin(a) * 0.5, Math.sign(sx), 0, 0]);
+      }
+      for (let i = 0; i < SEG; i++) ci.push(c, c + 1 + i, c + 2 + i);
+    }
+    cv.forEach((p) => v.push(...p));
+    idx.push(...ci);
+    const ranges = {
+      box: { first: 0, count: boxIndexCount, base: 0 },
+      plate: { first: plateFirst, count: plateCount, base: plateBase },
+      cyl: { first: cylFirstIndex, count: ci.length, base: cylBaseVertex },
+    };
+    // Procedural wheel (replaces the model's low-poly one): axis along X, spanning x 0.1..0.3 like the model.
+    // Round tire with a small chamfer on each tread edge, flat sidewalls, slightly recessed rim face.
+    const revolve = (segs, SEG) => {
+      const base = v.length / 6, first = idx.length;
+      let vb = 0;
+      for (const [x0, r0, x1, r1] of segs) {
+        const dx = x1 - x0, dr = r1 - r0, L = Math.hypot(dx, dr) || 1;
+        let nx = dr / L, nr = -dx / L;                                  // perpendicular in the (x, r) plane
+        if (nr * (r0 + r1) < 0 || (Math.abs(nr) < 1e-6 && nx * (x0 + x1 - 0.4) < 0)) { nx = -nx; nr = -nr; }   // point outward
+        for (let i = 0; i <= SEG; i++) {
+          const a = (i / SEG) * Math.PI * 2, cy = Math.cos(a), sz = Math.sin(a);
+          v.push(x0, r0 * cy, r0 * sz, nx, nr * cy, nr * sz);
+          v.push(x1, r1 * cy, r1 * sz, nx, nr * cy, nr * sz);
+        }
+        for (let i = 0; i < SEG; i++) { const b = vb + i * 2; idx.push(b, b + 2, b + 1, b + 1, b + 2, b + 3); }
+        vb += (SEG + 1) * 2;
+      }
+      return { first, count: idx.length - first, base };
+    };
+    const CH = 0.022;                                             // chamfer size
+    const wheelTire = revolve([
+      [0.1, 0.18, 0.1, 0.3 - CH],                                 // inner sidewall
+      [0.1, 0.3 - CH, 0.1 + CH, 0.3],                             // inner chamfer
+      [0.1 + CH, 0.3, 0.3 - CH, 0.3],                             // tread
+      [0.3 - CH, 0.3, 0.3, 0.3 - CH],                             // outer chamfer
+      [0.3, 0.3 - CH, 0.3, 0.18],                                 // outer sidewall
+    ], 64);
+    const wheelRim = revolve([
+      [0.3, 0.18, 0.292, 0.18],                                   // rim lip (inside the bead)
+      [0.292, 0.18, 0.292, 0.0],                                  // rim face
+      [0.1, 0.18, 0.1, 0.0],                                      // back of the wheel
+    ], 48);
+    ranges.wtire = wheelTire;
+    ranges.wrim = wheelRim;
+    // Car primitives: key "car:<mesh>:<primitive>". The body (mesh 0) is subdivided so it can dent.
+    carGLB.meshes.forEach((prims, mi) => prims.forEach((p, pi) => {
+      const base = v.length / 6;
+      const first = idx.length;
+      let P = Array.from(p.positions), Nn = Array.from(p.normals);
+      let ind = p.indices ? Array.from(p.indices) : Array.from({ length: P.length / 3 }, (_, k) => k);
+      if (mi === 0) {
+        // Split every triangle edge longer than ~0.12 model units (midpoints shared per edge: no cracks)
+        for (let pass = 0; pass < 4; pass++) {
+          const mid = new Map();
+          const out = [];
+          let split = false;
+          const edgeLen = (a, b) => Math.hypot(P[a * 3] - P[b * 3], P[a * 3 + 1] - P[b * 3 + 1], P[a * 3 + 2] - P[b * 3 + 2]);
+          const midpoint = (a, b) => {
+            const key = a < b ? a + ',' + b : b + ',' + a;
+            let m = mid.get(key);
+            if (m === undefined) {
+              m = P.length / 3;
+              for (let c = 0; c < 3; c++) { P.push((P[a * 3 + c] + P[b * 3 + c]) / 2); Nn.push((Nn[a * 3 + c] + Nn[b * 3 + c]) / 2); }
+              mid.set(key, m);
+            }
+            return m;
+          };
+          for (let t = 0; t < ind.length; t += 3) {
+            const a = ind[t], b = ind[t + 1], c = ind[t + 2];
+            if (Math.max(edgeLen(a, b), edgeLen(b, c), edgeLen(c, a)) > 0.12) {
+              const ab = midpoint(a, b), bc = midpoint(b, c), ca = midpoint(c, a);
+              out.push(a, ab, ca, ab, b, bc, ca, bc, c, ab, bc, ca);
+              split = true;
+            } else out.push(a, b, c);
+          }
+          ind = out;
+          if (!split || ind.length > 150000) break;
+        }
+      }
+      for (let k = 0; k < P.length / 3; k++) v.push(P[k * 3], P[k * 3 + 1], P[k * 3 + 2], Nn[k * 3], Nn[k * 3 + 1], Nn[k * 3 + 2]);
+      for (const k of ind) idx.push(k);
+      ranges[`car:${mi}:${pi}`] = { first, count: ind.length, base };
+    }));
+    return { vertices: new Float32Array(v), indices: new Uint32Array(idx), ranges };
+  }
+  const meshes = buildMeshes();
+  const meshVB = device.createBuffer({ size: meshes.vertices.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
+  device.queue.writeBuffer(meshVB, 0, meshes.vertices);
+  const meshIB = device.createBuffer({ size: meshes.indices.byteLength, usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST });
+  device.queue.writeBuffer(meshIB, 0, meshes.indices);
+  const MAX_INST = 2048;
+  const instBuf = device.createBuffer({ size: MAX_INST * 96, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+  const instData = new Float32Array(MAX_INST * 24);
+  const meshModule = mod(S.mesh, 'mesh');
+  const meshPipeline = device.createRenderPipeline({
+    layout: 'auto',
+    vertex: {
+      module: meshModule, entryPoint: 'vs',
+      buffers: [{ arrayStride: 24, attributes: [
+        { shaderLocation: 0, offset: 0, format: 'float32x3' },
+        { shaderLocation: 1, offset: 12, format: 'float32x3' },
+      ] }],
+    },
+    fragment: { module: meshModule, entryPoint: 'fs', targets: [{ format: HDR_FORMAT }] },
+    primitive: { cullMode: 'none' },
+    depthStencil: { format: DEPTH_FORMAT, depthWriteEnabled: true, depthCompare: 'less' },
+  });
+  const glowPipeline = device.createRenderPipeline({
+    layout: 'auto',
+    vertex: {
+      module: meshModule, entryPoint: 'vs',
+      buffers: [{ arrayStride: 24, attributes: [
+        { shaderLocation: 0, offset: 0, format: 'float32x3' },
+        { shaderLocation: 1, offset: 12, format: 'float32x3' },
+      ] }],
+    },
+    fragment: { module: meshModule, entryPoint: 'fsGlow', targets: [{ format: HDR_FORMAT,
+      blend: { color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' }, alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' } } }] },
+    primitive: { cullMode: 'none' },
+    depthStencil: { format: DEPTH_FORMAT, depthWriteEnabled: false, depthCompare: 'less' },
+  });
+  const dentU = new Float32Array(4 + 24 * 8 + 32);   // + body matrix and its inverse (underbody plates)
+  const dentBuf = device.createBuffer({ size: dentU.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  device.queue.writeBuffer(dentBuf, 0, dentU);
+  function setDents(list, damage = 0) {   // [{ c: [x,y,z], r, k: [x,y,z] }] in body-mesh space; damage 0..1
+    dentU.fill(0);
+    dentU[1] = damage;
+    const n = Math.min(24, list.length);
+    dentU[0] = n;
+    for (let i = 0; i < n; i++) {
+      dentU.set([...list[i].c, list[i].r], 4 + i * 4);
+      dentU.set([...list[i].k, 0], 4 + 96 + i * 4);
+    }
+    device.queue.writeBuffer(dentBuf, 0, dentU, 0, 4 + 24 * 8);
+  }
+  function setDentFrame(bodyM) {   // body mesh -> world, every frame
+    dentU.set(bodyM, 196);
+    dentU.set(M.invert(bodyM), 212);
+    device.queue.writeBuffer(dentBuf, 196 * 4, dentU, 196, 32);
+  }
+  const meshBG = device.createBindGroup({
+    layout: meshPipeline.getBindGroupLayout(0),
+    entries: [
+      { binding: 0, resource: { buffer: uniformBuf } },
+      { binding: 1, resource: { buffer: instBuf } },
+      { binding: 2, resource: { buffer: dentBuf } },
+    ],
+  });
+
+  const glowBG = device.createBindGroup({
+    layout: glowPipeline.getBindGroupLayout(0),
+    entries: [
+      { binding: 0, resource: { buffer: uniformBuf } },
+      { binding: 1, resource: { buffer: instBuf } },
+      { binding: 2, resource: { buffer: dentBuf } },
+    ],
+  });
+
+  // ---- Tire-print displacement map (fine heightfield following the car, rendered with POM)
+  const TRK_N = MOBILE ? 1024 : 2048, TRK_EXT = 56, TRK_TEXEL = TRK_EXT / TRK_N;
+  const trkBytes = (4 + TRK_N * TRK_N) * 4;
+  const trkBuf = device.createBuffer({ size: trkBytes, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });
+  const trkTmp = device.createBuffer({ size: trkBytes, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
+  const trkCenter = [0, 0];
+  device.queue.writeBuffer(trkBuf, 0, new Float32Array([0, 0, 0, 0]));
+  const printPipeline = device.createComputePipeline({ layout: 'auto', compute: { module: mod(S.print, 'print'), entryPoint: 'main' } });
+  const MAX_PRINTS = 16;
+  const printU = new Float32Array(4 + MAX_PRINTS * 12);
+  const printBuf = device.createBuffer({ size: printU.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  const printBG = device.createBindGroup({
+    layout: printPipeline.getBindGroupLayout(0),
+    entries: [{ binding: 0, resource: { buffer: printBuf } }, { binding: 1, resource: { buffer: trkBuf } }],
+  });
+  const trkShiftU = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  const shiftTPipeline = device.createComputePipeline({ layout: 'auto', compute: { module: mod(S.shiftT, 'shiftT'), entryPoint: 'main' } });
+  const shiftTBG = device.createBindGroup({
+    layout: shiftTPipeline.getBindGroupLayout(0),
+    entries: [
+      { binding: 0, resource: { buffer: trkShiftU } },
+      { binding: 1, resource: { buffer: trkBuf } },
+      { binding: 2, resource: { buffer: trkTmp } },
+    ],
+  });
+  let printCount = 0;
+  const printBox = [Infinity, Infinity, -Infinity, -Infinity];
+  // One tire-print segment: endpoints (xz), odometer at each end (tread phase), half width, depths, smear
+  function addPrint(x0, z0, x1, z1, s0, s1, halfWidth, baseDepth, lugDepth) {
+    if (printCount >= MAX_PRINTS) return;
+    const i = printCount++;
+    printU.set([x0, z0, x1, z1], 4 + i * 4);
+    printU.set([s0, s1, halfWidth, baseDepth], 4 + MAX_PRINTS * 4 + i * 4);
+    printU.set([lugDepth, 0, 0, 0], 4 + MAX_PRINTS * 8 + i * 4);
+    const m = halfWidth * 2;
+    printBox[0] = Math.min(printBox[0], x0 - m, x1 - m); printBox[1] = Math.min(printBox[1], z0 - m, z1 - m);
+    printBox[2] = Math.max(printBox[2], x0 + m, x1 + m); printBox[3] = Math.max(printBox[3], z0 + m, z1 + m);
+  }
+  function stampPrints(cp) {
+    if (!printCount) return;
+    const toTex = (w, c) => Math.floor(((w - c) / TRK_EXT + 0.5) * TRK_N);
+    const x0 = Math.max(0, toTex(printBox[0], trkCenter[0]) - 1), z0 = Math.max(0, toTex(printBox[1], trkCenter[1]) - 1);
+    const x1 = Math.min(TRK_N - 1, toTex(printBox[2], trkCenter[0]) + 1), z1 = Math.min(TRK_N - 1, toTex(printBox[3], trkCenter[1]) + 1);
+    if (x1 >= x0 && z1 >= z0) {
+      printU[0] = printCount; printU[1] = x0; printU[2] = z0;
+      device.queue.writeBuffer(printBuf, 0, printU);
+      cp.setPipeline(printPipeline);
+      cp.setBindGroup(0, printBG);
+      cp.dispatchWorkgroups(Math.ceil((x1 - x0 + 1) / 16), Math.ceil((z1 - z0 + 1) / 16));
+    }
+    printCount = 0;
+    printBox[0] = printBox[1] = Infinity; printBox[2] = printBox[3] = -Infinity;
+  }
+  function recenterTracks(fx, fz) {
+    if (Math.max(Math.abs(fx - trkCenter[0]), Math.abs(fz - trkCenter[1])) < 9) return;
+    const snap = TRK_TEXEL * 16;
+    const nc = [Math.round(fx / snap) * snap, Math.round(fz / snap) * snap];
+    const off = [Math.round((nc[0] - trkCenter[0]) / TRK_TEXEL), Math.round((nc[1] - trkCenter[1]) / TRK_TEXEL)];
+    device.queue.writeBuffer(trkShiftU, 0, new Float32Array([off[0], off[1], 0, 0]));
+    const enc = device.createCommandEncoder();
+    const cp = enc.beginComputePass();
+    cp.setPipeline(shiftTPipeline);
+    cp.setBindGroup(0, shiftTBG);
+    cp.dispatchWorkgroups(TRK_N / 16, TRK_N / 16);
+    cp.end();
+    enc.copyBufferToBuffer(trkTmp, 16, trkBuf, 16, trkBytes - 16);
+    device.queue.submit([enc.finish()]);
+    trkCenter[0] = nc[0]; trkCenter[1] = nc[1];
+    device.queue.writeBuffer(trkBuf, 0, new Float32Array([nc[0], nc[1], 0, 0]));
+  }
+
+  // ---- Water ripples: wave equation on a grid that follows the car (2 steps per frame)
+  const WAVE_N = MOBILE ? 128 : 256, WAVE_EXT = 64, WAVE_TEXEL = WAVE_EXT / WAVE_N;
+  const waveBytes = (4 + 2 * WAVE_N * WAVE_N) * 4;
+  const waveBuf = device.createBuffer({ size: waveBytes, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });
+  const waveTmp = device.createBuffer({ size: waveBytes, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
+  const waveCenter = [0, 0];
+  device.queue.writeBuffer(waveBuf, 0, new Float32Array([0, 0, 0, 0]));
+  const wavePipeline = device.createComputePipeline({ layout: 'auto', compute: { module: mod(S.waves, 'waves'), entryPoint: 'main' } });
+  const MAX_DROPS = 16;
+  const waveU = [new Float32Array(8 + MAX_DROPS * 4), new Float32Array(8 + MAX_DROPS * 4)];
+  const waveUBuf = waveU.map((a) => device.createBuffer({ size: a.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }));
+  const waveBG = waveUBuf.map((ub) => device.createBindGroup({
+    layout: wavePipeline.getBindGroupLayout(0),
+    entries: [
+      { binding: 0, resource: { buffer: ub } },
+      { binding: 1, resource: { buffer: waveBuf } },
+      { binding: 2, resource: { buffer: baseBuf } },
+      { binding: 3, resource: { buffer: heightBuf } },
+    ],
+  }));
+  const waveShiftU = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  const shiftWPipeline = device.createComputePipeline({ layout: 'auto', compute: { module: mod(S.shiftW, 'shiftW'), entryPoint: 'main' } });
+  const shiftWBG = device.createBindGroup({
+    layout: shiftWPipeline.getBindGroupLayout(0),
+    entries: [
+      { binding: 0, resource: { buffer: waveShiftU } },
+      { binding: 1, resource: { buffer: waveBuf } },
+      { binding: 2, resource: { buffer: waveTmp } },
+    ],
+  });
+  let dropCount = 0;
+  // A disturbance in the water: (x, z), radius (m), strength (m of displacement, negative pushes down)
+  function addWaveDrop(x, z, radius, strength) {
+    if (dropCount >= MAX_DROPS) return;
+    waveU[0].set([x, z, radius, strength], 8 + dropCount * 4);
+    dropCount++;
+  }
+  function stepWaves(cp, dt) {
+    const c = 2.4, steps = 2, h = Math.min(dt, 1 / 30) / steps;
+    const c2 = Math.min(0.45, (c * h / WAVE_TEXEL) ** 2), damp = Math.exp(-1.6 * h);
+    waveU[0][0] = dropCount; waveU[0][1] = 1; waveU[0][2] = c2; waveU[0][3] = damp;
+    waveU[1][0] = 0; waveU[1][1] = 0; waveU[1][2] = c2; waveU[1][3] = damp;
+    device.queue.writeBuffer(waveUBuf[0], 0, waveU[0]);
+    device.queue.writeBuffer(waveUBuf[1], 0, waveU[1]);
+    dropCount = 0;
+    cp.setPipeline(wavePipeline);
+    for (let i = 0; i < steps; i++) {
+      cp.setBindGroup(0, waveBG[i]);
+      cp.dispatchWorkgroups(WAVE_N / 16, WAVE_N / 16);
+    }
+  }
+  function recenterWaves(fx, fz) {
+    if (Math.max(Math.abs(fx - waveCenter[0]), Math.abs(fz - waveCenter[1])) < 10) return;
+    const snap = WAVE_TEXEL * 8;
+    const nc = [Math.round(fx / snap) * snap, Math.round(fz / snap) * snap];
+    const off = [Math.round((nc[0] - waveCenter[0]) / WAVE_TEXEL), Math.round((nc[1] - waveCenter[1]) / WAVE_TEXEL)];
+    device.queue.writeBuffer(waveShiftU, 0, new Float32Array([off[0], off[1], 0, 0]));
+    const enc = device.createCommandEncoder();
+    const cp = enc.beginComputePass();
+    cp.setPipeline(shiftWPipeline);
+    cp.setBindGroup(0, shiftWBG);
+    cp.dispatchWorkgroups(WAVE_N / 16, WAVE_N / 16);
+    cp.end();
+    enc.copyBufferToBuffer(waveTmp, 16, waveBuf, 16, waveBytes - 16);
+    device.queue.submit([enc.finish()]);
+    waveCenter[0] = nc[0]; waveCenter[1] = nc[1];
+    device.queue.writeBuffer(waveBuf, 0, new Float32Array([nc[0], nc[1], 0, 0]));
+  }
+
+  // ---- 3D grass: compute-scattered blades, drawn indirectly
+  const GRASS_N = MOBILE ? 256 : 560, GRASS_MAX = MOBILE ? 50000 : 240000;
+  const bladeBuf = device.createBuffer({ size: GRASS_MAX * 48, usage: GPUBufferUsage.STORAGE });
+  const grassArgs = device.createBuffer({ size: 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST });
+  const grassArgsInit = new Uint32Array([7, 0, 0, 0]);
+  const grassBuildPipeline = device.createComputePipeline({ layout: 'auto', compute: { module: mod(S.grassBuild, 'grassBuild'), entryPoint: 'main' } });
+  const grassDrawModule = mod(S.grassDraw, 'grassDraw');
+  const grassDrawPipeline = device.createRenderPipeline({
+    layout: 'auto',
+    vertex: { module: grassDrawModule, entryPoint: 'vs' },
+    fragment: { module: grassDrawModule, entryPoint: 'fs', targets: [{ format: HDR_FORMAT }] },
+    primitive: { topology: 'triangle-strip', cullMode: 'none' },
+    depthStencil: { format: DEPTH_FORMAT, depthWriteEnabled: true, depthCompare: 'less' },
+  });
+  const grassDrawBG = device.createBindGroup({
+    layout: grassDrawPipeline.getBindGroupLayout(0),
+    entries: [{ binding: 0, resource: { buffer: uniformBuf } }, { binding: 11, resource: { buffer: bladeBuf } }],
+  });
+  let grassBuildBG = null;   // created in createSim (needs the smoke volume for shadows)
+
+  // ---- Tire ruts (compute into the crater heightmap) and skid marks (darkening strips)
+  const MAX_RUTS = 16;
+  const rutU = new Float32Array(4 + MAX_RUTS * 8);
+  const rutBuf = device.createBuffer({ size: rutU.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  const rutPipeline = device.createComputePipeline({ layout: 'auto', compute: { module: mod(S.rut, 'rut'), entryPoint: 'main' } });
+  const rutBG = device.createBindGroup({
+    layout: rutPipeline.getBindGroupLayout(0),
+    entries: [
+      { binding: 0, resource: { buffer: rutBuf } },
+      { binding: 1, resource: { buffer: heightBuf } },
+      { binding: 2, resource: { buffer: baseBuf } },
+    ],
+  });
+  let rutCount = 0;
+  function addRut(x0, z0, x1, z1, halfWidth, depth) {
+    if (rutCount >= MAX_RUTS) return;
+    rutU.set([x0, z0, x1, z1], 4 + rutCount * 4);
+    rutU.set([halfWidth, depth, 0, 0], 4 + MAX_RUTS * 4 + rutCount * 4);
+    rutCount++;
+  }
+
+  const SKID_MAX = 8000;                    // quads (ring buffer)
+  const SKID_FLOATS = 5;                    // x y z alpha side
+  const skidVB = device.createBuffer({ size: SKID_MAX * 6 * SKID_FLOATS * 4, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
+  const skidQuad = new Float32Array(6 * SKID_FLOATS);
+  let skidHead = 0, skidCount = 0;
+  const skidModule = mod(S.skid, 'skid');
+  const skidPipeline = device.createRenderPipeline({
+    layout: 'auto',
+    vertex: {
+      module: skidModule, entryPoint: 'vs',
+      buffers: [{ arrayStride: SKID_FLOATS * 4, attributes: [
+        { shaderLocation: 0, offset: 0, format: 'float32x3' },
+        { shaderLocation: 1, offset: 12, format: 'float32' },
+        { shaderLocation: 2, offset: 16, format: 'float32' },
+      ] }],
+    },
+    fragment: {
+      module: skidModule, entryPoint: 'fs',
+      targets: [{
+        format: HDR_FORMAT,
+        blend: {
+          color: { srcFactor: 'zero', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+          alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+        },
+      }],
+    },
+    primitive: { cullMode: 'none' },
+    depthStencil: { format: DEPTH_FORMAT, depthWriteEnabled: false, depthCompare: 'less-equal' },
+  });
+  const skidBG = device.createBindGroup({
+    layout: skidPipeline.getBindGroupLayout(0),
+    entries: [{ binding: 0, resource: { buffer: uniformBuf } }],
+  });
+  // One quad: a0/a1 = left/right corners at the start, b0/b1 at the end (world positions)
+  function addSkid(a0, a1, b0, b1, alphaA, alphaB) {
+    const v = (i, p, a, side) => skidQuad.set([p[0], p[1], p[2], a, side], i * SKID_FLOATS);
+    v(0, a0, alphaA, -1); v(1, a1, alphaA, 1); v(2, b1, alphaB, 1);
+    v(3, a0, alphaA, -1); v(4, b1, alphaB, 1); v(5, b0, alphaB, -1);
+    device.queue.writeBuffer(skidVB, skidHead * 6 * SKID_FLOATS * 4, skidQuad);
+    skidHead = (skidHead + 1) % SKID_MAX;
+    skidCount = Math.min(SKID_MAX, skidCount + 1);
+  }
+  // Missile exhaust: a short-lived flame puff and a lingering smoke trail
+  // Damaged / burning car. Light damage: a thin gray wisp. Burning: short orange tongues of flame that
+  // cool into thick black oily soot rolling up in a column (carried a little by the car's motion).
+  function spawnSmoke(x, y, z, sev, fire, vx = 0, vz = 0) {
+    if (!fire) {
+      add(x + rand(-0.15, 0.15), y, z + rand(-0.15, 0.15), vx * 0.3 + rand(-0.2, 0.2), rand(0.7, 1.2), vz * 0.3 + rand(-0.2, 0.2),
+        rand(1.4, 2.4), 0, KIND.smoke, 0.15 + 0.2 * sev, 0, 0, 0.5, 1.4, 0.6);
+      return;
+    }
+    for (let i = 0; i < 2; i++) {
+      add(x + rand(-0.3, 0.3), y + rand(-0.05, 0.15), z + rand(-0.3, 0.3), vx * 0.5 + rand(-0.3, 0.3), rand(1.0, 2.0), vz * 0.5 + rand(-0.3, 0.3),
+        rand(0.3, 0.6), 0, KIND.fire, rand(0.16, 0.3), rand(0.5, 0.66), rand(1.3, 1.9), 3.0, 2.0, 0.5);
+    }
+    if (Math.random() < 0.5) add(x + rand(-0.25, 0.25), y + 0.25, z + rand(-0.25, 0.25), vx * 0.4 + rand(-0.2, 0.2), rand(1.2, 2.0), vz * 0.4 + rand(-0.2, 0.2),
+      rand(2.0, 3.2), 0, KIND.fire, rand(0.22, 0.36), 0.2, 0.7, 1.3, 0.8, 0.8);
+  }
+  function spawnTrail(x, y, z, vx, vy, vz, motor, smoke = true) {
+    // rocket trail: a dense line of small light puffs that stay where they were left and billow out
+    if (motor) add(x + rand(-0.05, 0.05), y + rand(-0.05, 0.05), z + rand(-0.05, 0.05),
+      vx * 0.06 + rand(-0.25, 0.25), vy * 0.06 + rand(-0.1, 0.35), vz * 0.06 + rand(-0.25, 0.25),
+      rand(2.0, 3.2), 0, KIND.exhaust, rand(0.14, 0.2), 0, 0, 0.15, 2.2, rand(0.4, 0.6));
+    if (motor) add(x, y, z, vx * 0.3, vy * 0.3, vz * 0.3, rand(0.08, 0.14), 0, KIND.fire, rand(0.28, 0.42), 1.7, 3.0, 0, 3.0, 0.6);
+  }
+  // Water splash from a tire: fine droplets in a side bow-wave and a rooster tail off the tread,
+  // plus a faint veil of spray. Droplets are tiny motion-blurred streaks that catch the sky and sun.
+  function spawnSplash(x, y, z, vx, vz, amount) {
+    const sp = Math.hypot(vx, vz);
+    const fx = sp > 0.1 ? vx / sp : 1, fz = sp > 0.1 ? vz / sp : 0;
+    const n = Math.max(5, Math.round(amount * 2.8));
+    for (let i = 0; i < n; i++) {
+      let dx, dy, dz;
+      if (Math.random() < 0.55) {
+        // bow wave: pushed out sideways (and a bit ahead) by the tire
+        const side = Math.random() < 0.5 ? -1 : 1, out = rand(0.5, 1.0) * (1.4 + sp * 0.22), ahead = rand(0.15, 0.7) * sp;
+        dx = -fz * side * out + fx * ahead; dz = fx * side * out + fz * ahead; dy = rand(0.8, 2.0) + sp * 0.07;
+      } else {
+        // rooster tail: flung up off the tread, trailing behind the car
+        const k = rand(0.15, 0.55) * sp, lat = rand(-0.5, 0.5) * (0.5 + sp * 0.05);
+        dx = fx * k - fz * lat; dz = fz * k + fx * lat; dy = rand(1.6, 3.2) + sp * 0.12;
+      }
+      add(x + rand(-0.12, 0.12), y + 0.03, z + rand(-0.12, 0.12), dx, dy, dz,
+        rand(0.45, 0.9), 0, KIND.water, Math.random() < 0.85 ? rand(0.008, 0.018) : rand(0.025, 0.045), 0, 0, 0, 0.5, 0);
+    }
+    // torn sheets thrown off the tire, breaking up as they fly
+    if (sp > 2 && Math.random() < 0.6) {
+      const side = Math.random() < 0.5 ? -1 : 1;
+      add(x - fz * side * 0.25, y + 0.12, z + fx * side * 0.25, vx * 0.5 - fz * side * rand(1, 2.5), rand(1.0, 2.2), vz * 0.5 + fx * side * rand(1, 2.5),
+        rand(0.25, 0.45), 0, KIND.mist, rand(0.12, 0.25), 0, 0, -2.0, 1.5, 0.9);
+    }
+  }
+  function spawnDust(x, y, z, vx, vy, vz, size) {
+    add(x, y, z, vx, vy, vz, 1.6 + Math.random() * 1.2, 0, KIND.dust, size, 0, 0, 0.15, 1.8, 1.6);
+  }
+
+  const premultiplied = {
+    color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+    alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+  };
+  const particleModule = mod(S.particles, 'particles');
+  const particlePipeline = device.createRenderPipeline({
+    layout: 'auto',
+    vertex: { module: particleModule, entryPoint: 'vs' },
+    fragment: { module: particleModule, entryPoint: 'fs', targets: [{ format: HDR_FORMAT, blend: premultiplied }] },
+    primitive: { cullMode: 'none' },
+    depthStencil: { format: DEPTH_FORMAT, depthWriteEnabled: false, depthCompare: 'less' },
+  });
+  const particleBG = device.createBindGroup({
+    layout: particlePipeline.getBindGroupLayout(0),
+    entries: [
+      { binding: 0, resource: { buffer: uniformBuf } },
+      { binding: 1, resource: { buffer: particleBuf } },
+      { binding: 2, resource: noiseTex.createView() },
+      { binding: 3, resource: repeatSampler },
+    ],
+  });
+
+  // Post-processing
+  const postBGL = device.createBindGroupLayout({
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+      { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
+    ],
+  });
+  const postLayout = device.createPipelineLayout({ bindGroupLayouts: [postBGL] });
+  const bloomModule = mod(S.bloom, 'bloom');
+  const makeBloomPipeline = (entryPoint, blend) =>
+    device.createRenderPipeline({
+      layout: postLayout,
+      vertex: { module: bloomModule, entryPoint: 'vs' },
+      fragment: { module: bloomModule, entryPoint, targets: [{ format: HDR_FORMAT, blend }] },
+    });
+  const downFirstPipeline = makeBloomPipeline('downFirst');
+  const downPipeline = makeBloomPipeline('down');
+  const upPipeline = makeBloomPipeline('up', {
+    color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+    alpha: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+  });
+
+  const compositeModule = mod(S.composite, 'composite');
+  const compositePipeline = device.createRenderPipeline({
+    layout: 'auto',
+    vertex: { module: compositeModule, entryPoint: 'vs' },
+    fragment: { module: compositeModule, entryPoint: 'fs', targets: [{ format: canvasFormat }] },
+  });
+
+  // ---------------------------------------------------------------------------
+  // Fluid simulation (3D grid, compute shaders)
+  // ---------------------------------------------------------------------------
+  const F = window.SHADERS.fluid;
+  const SIM_FLOATS = 84 + 4 + 128 + 32 + 12;   // ... + car obstacle
+  const MAX_TRAIL_SEGS = 16;
+  let trailCount = 0;
+  const trailSegs = new Float32Array(MAX_TRAIL_SEGS * 8);
+  // Volumetric missile smoke: a segment of exhaust deposited into the fluid grid this frame
+  function addTrailSeg(x0, y0, z0, x1, y1, z1, radius, amount) {
+    if (trailCount >= MAX_TRAIL_SEGS) return;
+    trailSegs.set([x0, y0, z0, radius, x1, y1, z1, amount], trailCount * 8);
+    trailCount++;
+  }
+  const simU = new Float32Array(SIM_FLOATS);
+  const simBuf = device.createBuffer({ size: SIM_FLOATS * 4, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+
+  function makeLayout(types) {
+    return device.createBindGroupLayout({
+      entries: types.map((t, i) => {
+        const e = { binding: i, visibility: GPUShaderStage.COMPUTE };
+        if (t === 'u') e.buffer = { type: 'uniform' };
+        else if (t === 'tu') e.texture = { sampleType: 'unfilterable-float', viewDimension: '3d' };
+        else if (t === 'tf') e.texture = { sampleType: 'float', viewDimension: '3d' };
+        else if (t === 's') e.sampler = { type: 'filtering' };
+        else e.storageTexture = { access: 'write-only', format: t.slice(2), viewDimension: '3d' };
+        return e;
+      }),
+    });
+  }
+  function computePass(code, types, label) {
+    const layout = makeLayout(types);
+    const pipeline = device.createComputePipeline({
+      layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
+      compute: { module: mod(code, label), entryPoint: 'main' },
+    });
+    return { pipeline, layout };
+  }
+  const W16 = 'w:rgba16float', W32 = 'w:r32float';
+  const P_ = {
+    curl: computePass(F.curl, ['u', 'tu', W16], 'curl'),
+    forces: computePass(F.forces, ['u', 'tu', 'tu', 'tu', W16], 'forces'),
+    advect: computePass(F.advectVel, ['u', 'tu', 'tf', 's', W16], 'advect'),
+    div: computePass(F.divergence, ['u', 'tu', W32], 'divergence'),
+    jacobi: computePass(F.jacobi, ['u', 'tu', 'tu', W32], 'jacobi'),
+    project: computePass(F.project, ['u', 'tu', 'tu', W16], 'project'),
+    scalars: computePass(F.scalars, ['u', 'tu', 'tf', 's', W16], 'scalars'),
+    lowres: computePass(F.lowres, ['u', 'tu', W16], 'lowres'),
+    clear4: computePass(F.clear4, [W16], 'clear4'),
+    clear1: computePass(F.clear1, [W32], 'clear1'),
+    shift3D: computePass(S.shift3D, ['u', 'tu', W16], 'shift3D'),
+  };
+  function bind(pass, resources) {
+    return device.createBindGroup({
+      layout: pass.layout,
+      entries: resources.map((r, i) => ({
+        binding: i,
+        resource: r instanceof GPUTexture ? r.createView() : r instanceof GPUBuffer ? { buffer: r } : r,
+      })),
+    });
+  }
+
+  let sim = null;
+
+  function createSim() {
+    const q = fluidQ();
+    const nx = q.grid, nz = q.grid;
+    const cs = DOMAIN.width / nx;
+    const ny = Math.ceil(DOMAIN.height / cs);
+    if (sim) sim.textures.forEach((t) => t.destroy());
+    const usage = GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING |
+      GPUTextureUsage.COPY_SRC | GPUTextureUsage.COPY_DST;
+    const tex = (format, size = [nx, ny, nz]) => device.createTexture({ size, dimension: '3d', format, usage });
+    const V = tex('rgba16float'), T1 = tex('rgba16float'), T2 = tex('rgba16float'), CURL = tex('rgba16float');
+    const Sc = tex('rgba16float'), S2 = tex('rgba16float');
+    const DIV = tex('r32float'), P0 = tex('r32float'), P1 = tex('r32float');
+    const LOW = tex('rgba16float', [Math.ceil(nx / 2), Math.ceil(ny / 2), Math.ceil(nz / 2)]);
+    sim = {
+      nx, ny, nz, cs,
+      lowDims: [Math.ceil(nx / 2), Math.ceil(ny / 2), Math.ceil(nz / 2)],
+      textures: [V, T1, T2, CURL, Sc, S2, DIV, P0, P1, LOW],
+      S: Sc, S2, LOW,
+      bg: {
+        curl: bind(P_.curl, [simBuf, V, CURL]),
+        forces: bind(P_.forces, [simBuf, V, CURL, Sc, T1]),
+        advect: bind(P_.advect, [simBuf, T1, T1, linearClamp3, T2]),
+        div: bind(P_.div, [simBuf, T2, DIV]),
+        jacA: bind(P_.jacobi, [simBuf, P0, DIV, P1]),
+        jacB: bind(P_.jacobi, [simBuf, P1, DIV, P0]),
+        project: bind(P_.project, [simBuf, T2, P0, V]),
+        scalars: bind(P_.scalars, [simBuf, V, Sc, linearClamp3, S2]),
+        lowres: bind(P_.lowres, [simBuf, Sc, LOW]),
+        shiftV: bind(P_.shift3D, [shiftU, V, T1]),
+        shiftS: bind(P_.shift3D, [shiftU, Sc, S2]),
+        V, T1, Sc, S2,
+        clears: [
+          ...[V, Sc, S2].map((t) => [P_.clear4, bind(P_.clear4, [t])]),
+          ...[P0, P1].map((t) => [P_.clear1, bind(P_.clear1, [t])]),
+        ],
+      },
+    };
+    const groundBG = (pipeline) => device.createBindGroup({
+      layout: pipeline.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: { buffer: uniformBuf } },
+        { binding: 3, resource: LOW.createView() },
+        { binding: 4, resource: linearClamp3 },
+        { binding: 5, resource: { buffer: heightBuf } },
+        { binding: 6, resource: { buffer: baseBuf } },
+        { binding: 7, resource: noise3Tex.createView() },
+        { binding: 8, resource: repeatSampler3 },
+        { binding: 9, resource: { buffer: trkBuf } },
+        { binding: 10, resource: { buffer: waveBuf } },
+      ],
+    });
+    terrainBG = groundBG(terrainPipeline);
+    grassBuildBG = device.createBindGroup({
+      layout: grassBuildPipeline.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: { buffer: uniformBuf } },
+        { binding: 3, resource: LOW.createView() },
+        { binding: 4, resource: linearClamp3 },
+        { binding: 5, resource: { buffer: heightBuf } },
+        { binding: 6, resource: { buffer: baseBuf } },
+        { binding: 7, resource: noise3Tex.createView() },
+        { binding: 8, resource: repeatSampler3 },
+        { binding: 9, resource: { buffer: trkBuf } },
+        { binding: 11, resource: { buffer: bladeBuf } },
+        { binding: 12, resource: { buffer: grassArgs } },
+      ],
+    });
+    sim.volumeBG = device.createBindGroup({
+      layout: volumePipeline.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: { buffer: uniformBuf } },
+        { binding: 1, resource: Sc.createView() },
+        { binding: 2, resource: LOW.createView() },
+        { binding: 3, resource: noise3Tex.createView() },
+        { binding: 4, resource: linearClamp3 },
+        { binding: 5, resource: repeatSampler3 },
+      ],
+    });
+    clearSim();
+  }
+
+  // Slide the smoke volume by whole cells so it stays centered on the player
+  function followFluid(fx, fz) {
+    const c = domainCenter();
+    const wantY = cpuHeightAt(fx, fz) - 10;
+    const dy = wantY - DOMAIN.min[1];
+    if (Math.max(Math.abs(fx - c[0]), Math.abs(fz - c[1])) < 14 && Math.abs(dy) < 5) return;
+    const ox = Math.round((fx - c[0]) / sim.cs), oz = Math.round((fz - c[1]) / sim.cs);
+    const oy = Math.round(dy / sim.cs);
+    DOMAIN.min[0] += ox * sim.cs;
+    DOMAIN.min[1] += oy * sim.cs;
+    DOMAIN.min[2] += oz * sim.cs;
+    device.queue.writeBuffer(shiftU, 0, new Float32Array([ox, oy, oz, 0]));
+    const enc = device.createCommandEncoder();
+    const cp = enc.beginComputePass();
+    cp.setPipeline(P_.shift3D.pipeline);
+    for (const bg of [sim.bg.shiftV, sim.bg.shiftS]) {
+      cp.setBindGroup(0, bg);
+      cp.dispatchWorkgroups(Math.ceil(sim.nx / 4), Math.ceil(sim.ny / 4), Math.ceil(sim.nz / 4));
+    }
+    cp.end();
+    const size = [sim.nx, sim.ny, sim.nz];
+    enc.copyTextureToTexture({ texture: sim.bg.T1 }, { texture: sim.bg.V }, size);
+    enc.copyTextureToTexture({ texture: sim.bg.S2 }, { texture: sim.bg.Sc }, size);
+    const cp2 = enc.beginComputePass();
+    for (const [pass, bg] of sim.bg.clears.slice(3)) {   // pressure: restart the warm start
+      cp2.setPipeline(pass.pipeline);
+      cp2.setBindGroup(0, bg);
+      cp2.dispatchWorkgroups(Math.ceil(sim.nx / 4), Math.ceil(sim.ny / 4), Math.ceil(sim.nz / 4));
+    }
+    cp2.end();
+    device.queue.submit([enc.finish()]);
+  }
+
+  function clearSim() {
+    if (typeof fluidSched !== 'undefined') { fluidSched.used = false; fluidSched.calm = 1e9; }
+    const enc = device.createCommandEncoder();
+    const cp = enc.beginComputePass();
+    for (const [pass, bg] of sim.bg.clears) {
+      cp.setPipeline(pass.pipeline);
+      cp.setBindGroup(0, bg);
+      cp.dispatchWorkgroups(Math.ceil(sim.nx / 4), Math.ceil(sim.ny / 4), Math.ceil(sim.nz / 4));
+    }
+    cp.end();
+    device.queue.submit([enc.finish()]);
+  }
+
+  const volumeModule = mod(F.volume, 'volume');
+  const volumePipeline = device.createRenderPipeline({
+    layout: 'auto',
+    vertex: { module: volumeModule, entryPoint: 'vs' },
+    fragment: { module: volumeModule, entryPoint: 'fs', targets: [{ format: HDR_FORMAT }, { format: 'r16float' }] },
+  });
+  const volumeCompositePipeline = device.createRenderPipeline({
+    layout: postLayout,
+    vertex: { module: bloomModule, entryPoint: 'vs' },
+    fragment: { module: bloomModule, entryPoint: 'copy', targets: [{ format: HDR_FORMAT, blend: premultiplied }] },
+  depthStencil: depthAlways,
+  });
+
+  // Depth-aware upsample of the reduced-resolution smoke volume: each full-res pixel blends only the
+  // low-res samples that were marched against a similar depth, so smoke doesn't bleed over or get
+  // cut along the edges of the car, ramps, grass and hills.
+  const volUpModule = mod(window.SHADERS.lib.FULLSCREEN_VS + /* wgsl */ `
+@group(0) @binding(0) var vol: texture_2d<f32>;
+@group(0) @binding(1) var dep: texture_depth_2d;
+fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
+@fragment fn fs(in: FSOut) -> @location(0) vec4f {
+  let dDims = vec2f(textureDimensions(dep));
+  let lDims = vec2f(textureDimensions(vol));
+  let p0 = vec2i(clamp(in.pos.xy, vec2f(0.0), dDims - 1.0));
+  let L0 = lin(textureLoad(dep, p0, 0));
+  let lp = in.uv * lDims - 0.5;
+  let b = floor(lp);
+  let f = lp - b;
+  var acc = vec4f(0.0);
+  var wsum = 0.0;
+  for (var j = 0; j < 2; j++) {
+    for (var i = 0; i < 2; i++) {
+      let c = clamp(b + vec2f(f32(i), f32(j)), vec2f(0.0), lDims - 1.0);
+      let uv = (c + 0.5) / lDims;
+      let pd = vec2i(clamp(uv * dDims, vec2f(0.0), dDims - 1.0));   // the pixel this sample was marched against
+      let Li = lin(textureLoad(dep, pd, 0));
+      let rel = abs(Li - L0) / min(Li, L0);
+      let bil = mix(1.0 - f.x, f.x, f32(i)) * mix(1.0 - f.y, f.y, f32(j));
+      let w = (max(bil, 0.03) * exp(-rel * 25.0)) + 1e-6 * bil;
+      acc += textureLoad(vol, vec2i(c), 0) * w;
+      wsum += w;
+    }
+  }
+  return acc / max(wsum, 1e-8);
+}
+`, 'volUp');
+  const volUpPipeline = device.createRenderPipeline({
+    layout: 'auto',
+    vertex: { module: volUpModule, entryPoint: 'vs' },
+    fragment: { module: volUpModule, entryPoint: 'fs', targets: [{ format: HDR_FORMAT, blend: premultiplied }] },
+  });
+
+  // ---------------------------------------------------------------------------
+  // Size-dependent render targets
+  // ---------------------------------------------------------------------------
+  let targets = null;
+
+  // Dynamic resolution: fraction of the quality preset's pixel density, driven by measured GPU frame time
+  const dyn = { scale: 1, gpuMs: 0, ema: 0, lastChange: 0, goodFor: 0, pending: false };
+  function createTargets() {
+    const res = QUALITY[settings.quality].res * dyn.scale;
+    const w = Math.max(1, Math.floor(window.innerWidth * res));
+    const h = Math.max(1, Math.floor(window.innerHeight * res));
+    canvas.width = w;
+    canvas.height = h;
+
+    if (targets) {
+      targets.hdr.destroy();
+      targets.depth.destroy();
+      targets.bloom.forEach((t) => t.destroy());
+      targets.vol.destroy();
+      targets.volFront.destroy();
+    }
+    const usage = GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING;
+    const hdr = device.createTexture({ size: [w, h], format: HDR_FORMAT, usage });
+    const depth = device.createTexture({ size: [w, h], format: DEPTH_FORMAT, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING });
+    const bloom = [];
+    for (let i = 0; i < BLOOM_LEVELS; i++) {
+      bloom.push(device.createTexture({
+        size: [Math.max(1, w >> (i + 1)), Math.max(1, h >> (i + 1))],
+        format: HDR_FORMAT, usage,
+      }));
+    }
+    const vs = fluidQ().volScale;
+    const vol = device.createTexture({ size: [Math.max(1, Math.floor(w * vs)), Math.max(1, Math.floor(h * vs))], format: HDR_FORMAT, usage });
+    const volFront = device.createTexture({ size: [vol.width, vol.height], format: 'r16float', usage });
+    const postBG = (tex) => device.createBindGroup({
+      layout: postBGL,
+      entries: [{ binding: 0, resource: tex.createView() }, { binding: 1, resource: clampSampler }],
+    });
+    targets = {
+      w, h, hdr, depth, bloom, vol, volFront,
+      volFrontView: volFront.createView(),
+      particleVolBG: device.createBindGroup({
+        layout: particlePipeline.getBindGroupLayout(1),
+        entries: [{ binding: 0, resource: vol.createView() }, { binding: 1, resource: volFront.createView() }],
+      }),
+      volView: vol.createView(),
+      hdrView: hdr.createView(),
+      depthView: depth.createView(),
+      bloomViews: bloom.map((t) => t.createView()),
+      hdrBG: postBG(hdr),
+      bloomBGs: bloom.map(postBG),
+      volBG: postBG(vol),
+      volUpBG: device.createBindGroup({
+        layout: volUpPipeline.getBindGroupLayout(0),
+        entries: [{ binding: 0, resource: vol.createView() }, { binding: 1, resource: depth.createView() }],
+      }),
+      volDepthBG: device.createBindGroup({
+        layout: volumePipeline.getBindGroupLayout(1),
+        entries: [{ binding: 0, resource: depth.createView() }],
+      }),
+      compositeBG: device.createBindGroup({
+        layout: compositePipeline.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: hdr.createView() },
+          { binding: 1, resource: bloom[0].createView() },
+          { binding: 2, resource: clampSampler },
+          { binding: 3, resource: { buffer: uniformBuf } },
+        ],
+      }),
+    };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Camera (orbit)
+  // ---------------------------------------------------------------------------
+  const cam = { yaw: 0.7, pitch: 0.1, dist: 72, target: [0, 15, 0], fov: (50 * Math.PI) / 180 };
+  let viewProj, invViewProj, camPos, camRight, camUp;
+
+  function updateCamera(shakeAmp, realDt = 0) {
+    let eye, t;
+    const gc = game ? game.camera(realDt) : null;
+    if (gc) {
+      eye = gc.eye;
+      t = gc.target;
+    } else {
+      if (game) {
+        cam.yaw += realDt * 0.05; // slow orbit around the parked car on the menu
+        const f = game.focus();
+        cam.target[0] = f[0]; cam.target[2] = f[1];
+        cam.target[1] = cpuHeightAt(f[0], f[1]) + 8;
+      }
+      const cp = Math.cos(cam.pitch);
+      eye = [
+        cam.target[0] + Math.sin(cam.yaw) * cp * cam.dist,
+        cam.target[1] + Math.sin(cam.pitch) * cam.dist,
+        cam.target[2] + Math.cos(cam.yaw) * cp * cam.dist,
+      ];
+      t = cam.target.slice();
+    }
+    if (shakeAmp > 0) {
+      for (let i = 0; i < 3; i++) {
+        const o = rand(-1, 1) * shakeAmp;
+        eye[i] += o;
+        t[i] += o * 0.6;
+      }
+    }
+    eye[1] = Math.max(eye[1], cpuHeightAt(eye[0], eye[2]) + 0.8);
+    const view = M.lookAt(eye, t, [0, 1, 0]);
+    const proj = M.perspective(cam.fov * (1 + 0.16 * (game && game.speedFx ? game.speedFx() : 0)), targets.w / targets.h, 0.1, 3000);   // FOV kick on boost
+    viewProj = M.multiply(proj, view);
+    invViewProj = M.invert(viewProj);
+    camPos = eye;
+    camRight = [view[0], view[4], view[8]];
+    camUp = [view[1], view[5], view[9]];
+  }
+
+  // Ray from screen point onto the ground plane (y = 0)
+  function pickGround(clientX, clientY) {
+    const x = (clientX / window.innerWidth) * 2 - 1;
+    const y = 1 - (clientY / window.innerHeight) * 2;
+    const n = M.transform(invViewProj, x, y, 0, 1);
+    const f = M.transform(invViewProj, x, y, 1, 1);
+    const a = [n[0] / n[3], n[1] / n[3], n[2] / n[3]];
+    const b = [f[0] / f[3], f[1] / f[3], f[2] / f[3]];
+    const dy = b[1] - a[1];
+    if (dy >= 0) return null;
+    const t = -a[1] / dy;
+    return [a[0] + (b[0] - a[0]) * t, a[2] + (b[2] - a[2]) * t];
+  }
+
+  // ---------------------------------------------------------------------------
+  // Particle spawning (CPU writes into a GPU ring buffer)
+  // ---------------------------------------------------------------------------
+  const SCRATCH_MAX = 65536;
+  const scratch = new Float32Array(SCRATCH_MAX * PARTICLE_FLOATS);
+  let scratchCount = 0;
+  let ring = 0;
+
+  const KIND = { fire: 0, smoke: 1, spark: 2, debris: 3, dust: 4, flash: 5, water: 6, mist: 7, exhaust: 8 };
+
+  // explosion particles (sparks, debris, embers, flashes, far-blast fire/smoke) can be switched off for testing;
+  // the volumetric fireball/smoke, dust, water, tire and missile effects are unaffected
+  function addB(...a) { if (settings.boomParticles) add(...a); }
+  function add(px, py, pz, vx, vy, vz, life, delay, kind, size, temp, cool, buoy, drag, grow) {
+    if (scratchCount >= SCRATCH_MAX) return;
+    const o = scratchCount++ * PARTICLE_FLOATS;
+    scratch[o] = px; scratch[o + 1] = py; scratch[o + 2] = pz; scratch[o + 3] = life + delay;
+    scratch[o + 4] = vx; scratch[o + 5] = vy; scratch[o + 6] = vz; scratch[o + 7] = life;
+    scratch[o + 8] = kind; scratch[o + 9] = size; scratch[o + 10] = temp; scratch[o + 11] = Math.random();
+    scratch[o + 12] = cool; scratch[o + 13] = buoy; scratch[o + 14] = drag; scratch[o + 15] = grow;
+  }
+
+  function flushSpawns() {
+    let start = 0;
+    while (start < scratchCount) {
+      const n = Math.min(scratchCount - start, MAX_PARTICLES - ring);
+      device.queue.writeBuffer(particleBuf, ring * PARTICLE_BYTES, scratch.buffer, start * PARTICLE_BYTES, n * PARTICLE_BYTES);
+      ring = (ring + n) % MAX_PARTICLES;
+      start += n;
+    }
+    scratchCount = 0;
+  }
+
+  function randomDir() {
+    const u = rand(-1, 1), th = rand(0, Math.PI * 2), r = Math.sqrt(1 - u * u);
+    return [r * Math.cos(th), u, r * Math.sin(th)];
+  }
+
+  // ---------------------------------------------------------------------------
+  // Scene state: lights, scorches, scheduled events
+  // ---------------------------------------------------------------------------
+  let simTime = 0;
+  const lights = [];
+  const scorches = [];
+  const events = []; // { t, fn }
+  const emitters = [];
+  const craters = [];   // { x, z, radius, depth, age }
+  let shakeAmp = 0;
+
+  function schedule(delay, fn) { events.push({ t: simTime + delay, fn }); }
+
+  function detonate(x, z, power = settings.power, presetName = settings.preset, exact = false) {
+    const base = PRESETS[presetName];
+    // every shot is a little different: size, fuel, soot, punch
+    const P = Object.assign({}, base, {
+      radius: base.radius * rand(0.85, 1.2), fuel: base.fuel * rand(0.75, 1.3), soot: base.soot * rand(0.6, 1.5),
+      blast: base.blast * rand(0.8, 1.2), stretch: (base.stretch || 1) * rand(0.85, 1.25),
+      heat: (base.heat ?? 1) * rand(0.85, 1.15), dirt: (base.dirt || 0) + (Math.random() < 0.3 ? rand(0, 0.5) : 0),
+    });
+    const q = QUALITY[settings.quality].count;
+    const s = Math.cbrt(power);          // linear scale ~ cube root of energy
+    const radius = P.radius * s;
+    const lim = DOMAIN.width / 2 - radius * 1.8 - 2;
+    if (!exact) {
+      const dc = domainCenter();
+      x = clamp(x, dc[0] - lim, dc[0] + lim);
+      z = clamp(z, dc[1] - lim, dc[1] + lim);
+    }
+    const gy = cpuHeightAt(x, z);
+    const cx = x, cy = gy + 0.6 * radius + (P.air || 0) * s, cz = z;
+
+    // Volumetric fireball: an emitter injected into the fluid grid
+    emitters.push({ x: cx, y: cy, z: cz, radius, age: 0, fuel: P.fuel, soot: P.soot, blast: P.blast * Math.sqrt(s),
+      heat: P.heat, dirt: P.dirt, stretch: P.stretch, ring: P.ring ?? 1 });
+    if (P.secondaries) {
+      for (let i = 0; i < P.secondaries; i++) {
+        const a = rand(0, Math.PI * 2), r = rand(3, 9) * s;
+        schedule(rand(0.5, 2.6) + i * 0.35, () => {
+          const sx = x + Math.cos(a) * r, sz = z + Math.sin(a) * r, sg = cpuHeightAt(sx, sz), sr = radius * rand(0.45, 0.75);
+          emitters.push({ x: sx, y: sg + sr * rand(0.6, 2.2), z: sz, radius: sr, age: 0, fuel: P.fuel * 1.1, soot: P.soot * 1.3, blast: 8, heat: 1.1, stretch: rand(1, 1.8) });
+          while (emitters.length > 8) emitters.shift();
+          addB(sx, sg + sr, sz, 0, 0, 0, 0.12, 0, KIND.flash, 3 * s, 1, 0, 0, 0, 0);
+          lights.push({ x: sx, y: sg + sr, z: sz, i0: 300 * power, cool: 0.4, rise: 4, maxRise: 10, t: 0 });
+          boom(0.02, power * 0.4, Math.hypot(camPos[0] - sx, camPos[2] - sz));
+        });
+      }
+    }
+    if (P.walk) {
+      const a = Math.atan2(z - camPos[2], x - camPos[0]) + rand(-1.2, 1.2), step = rand(5, 8) * s;   // walks away from the viewer
+      for (let i = 1; i <= P.walk; i++) {
+        schedule(i * rand(0.18, 0.3), () => detonate(x + Math.cos(a) * i * step + rand(-2, 2), z + Math.sin(a) * i * step + rand(-2, 2), power * rand(0.6, 1.1), 'highExplosive', exact));
+      }
+    }
+    if (P.embers) {
+      const n = Math.round(P.embers * q * s * s);
+      for (let i = 0; i < n; i++) {
+        const d = randomDir();
+        const sp = rand(10, 26) * Math.sqrt(s);
+        addB(cx, cy, cz, d[0] * sp, d[1] * sp + 4, d[2] * sp, rand(2.2, 4.2), 0, KIND.spark, rand(0.05, 0.09), rand(0.85, 1.0), 0.15, 0, 0.6, 0);
+      }
+    }
+    if (P.air) {
+      // the shockwave reaches the ground: dust skirt + pressure ring, no fire
+      emitters.push({ x: cx, y: gy + 0.6 * radius * 1.4, z: cz, radius: radius * 1.4, age: -0.08, fuel: 0, soot: 0.15, blast: P.blast * 0.5 * Math.sqrt(s) });
+    }
+    if (P.lift) {
+      // a second, delayed hot core feeding the stem and cap of a mushroom cloud
+      schedule(0.35, () => {
+        emitters.push({ x: cx, y: cy + radius * 0.9, z: cz, radius: radius * 0.8, age: 0, fuel: P.fuel * 0.8, soot: P.soot, blast: P.blast * 0.3 });
+        while (emitters.length > 8) emitters.shift();
+      });
+    }
+    if (P.cluster) {
+      // bomblets ripple outward over ~0.8 s
+      for (let i = 0; i < P.cluster; i++) {
+        const a = (i / P.cluster) * Math.PI * 2 + rand(-0.4, 0.4), r = rand(6, 14) * s;
+        schedule(0.12 + i * 0.09 + rand(0, 0.06), () => detonate(x + Math.cos(a) * r, z + Math.sin(a) * r, power * 0.22, 'highExplosive', exact));
+      }
+    }
+    if (P.line) {
+      // fuel splash: a chain of burning blobs running away from the camera's side
+      const a = rand(0, Math.PI * 2);
+      for (let i = 1; i <= P.line; i++) {
+        schedule(i * 0.07, () => detonate(x + Math.cos(a) * i * 5.5 * s, z + Math.sin(a) * i * 5.5 * s, power * 0.45, 'napalmBlob', exact));
+      }
+    }
+    while (emitters.length > 8) emitters.shift();
+
+    // In (or right next to) a puddle: water column and a strong ripple ring
+    const wl = cpuWaterAt(cx, cz);
+    if (wl > gy - 0.3) {
+      addWaveDrop(cx, cz, Math.min(3, radius * 0.4), -0.18);
+      for (let i = 0; i < 6; i++) spawnSplash(cx + rand(-1, 1), wl, cz + rand(-1, 1), rand(-6, 6), rand(-6, 6), 25);
+    } else {
+      // shockwave ripples on nearby puddles
+      for (const [ox, oz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const px = cx + ox * radius * 1.6, pz = cz + oz * radius * 1.6;
+        if (cpuWaterAt(px, pz) > cpuHeightAt(px, pz)) addWaveDrop(px, pz, 1.2, -0.05);
+      }
+    }
+
+    // Crater: carved into the heightmap over the first ~0.25 s
+    if (P.crater[1] > 0) craters.push({ x: cx, z: cz, radius: radius * P.crater[0], depth: P.crater[1] * s, age: 0 });
+    const area = s * s;
+
+    // Flash
+    addB(cx, cy + 0.5, cz, 0, 0, 0, 0.16, 0, KIND.flash, 5 * s, 1, 0, 0, 0, 0);
+
+    // Sparks
+    const nSparks = Math.round(P.sparks * q * area);
+    for (let i = 0; i < nSparks; i++) {
+      const d = randomDir();
+      d[1] = Math.abs(d[1]) * 0.9 + 0.1;
+      const sp = rand(15, 55) * Math.sqrt(s);
+      addB(cx, cy, cz, d[0] * sp, d[1] * sp, d[2] * sp,
+        rand(0.8, 2.6), 0, KIND.spark, rand(0.03, 0.07), rand(0.7, 1.0), 0.35, 0, 0.35, 0);
+    }
+
+    // Debris (airbursts throw none: nothing on the ground got hit directly)
+    const nDebris = Math.round(P.debris * q * area);
+    for (let i = 0; i < nDebris; i++) {
+      const d = randomDir();
+      d[1] = Math.abs(d[1]) * 0.8 + 0.2;
+      if (P.debrisUp) { d[0] *= 0.35; d[2] *= 0.35; d[1] = 1; }
+      const sp = rand(8, 30) * Math.sqrt(s) * (P.debrisUp ? 1.3 : 1);
+      addB(cx, (P.air ? cy : gy + 0.3 * radius), cz, d[0] * sp, d[1] * sp, d[2] * sp,
+        rand(5, 9), 0, KIND.debris, rand(0.08, 0.3) * Math.sqrt(s), rand(0.2, 0.8), 0.12, 0, 0.05, 0);
+    }
+
+    // Scene light that follows the rising, cooling fireball
+    lights.push({ x: cx, y: cy + 1, z: cz, i0: 600 * P.light * power, cool: 0.35, rise: 4, maxRise: 20 * s, t: 0 });
+    scorches.push([cx, cz, radius * 0.9 * P.scorch, 1]);
+    if (scorches.length > 16) scorches.shift();
+
+    // Shockwave arrival: shake and sound are delayed by distance (speed of sound ~343 m/s)
+    const dist = Math.hypot(camPos[0] - cx, camPos[1] - cy, camPos[2] - cz);
+    const arrival = dist / 343;
+    schedule(arrival, () => { shakeAmp = Math.min(3, shakeAmp + (1.2 * power * 40) / (dist + 20)); });
+    boom(arrival / settings.timeScale, power, dist);
+  }
+
+  // Distant blast (hundreds of meters away, outside the smoke volume): particle fireball + smoke column,
+  // ground dust ring, flying debris, a scene light and a boom that arrives at the speed of sound.
+  function detonateFar(x, z, power = 1) {
+    const gy = cpuHeightAt(x, z);
+    const s = Math.cbrt(power) * 1.6;
+    const R = 12 * s;
+    const cy = gy + R * 0.55;
+    addB(x, cy, z, 0, 0, 0, 0.28, 0, KIND.flash, 26 * s, 1, 0, 0, 0, 0);
+    for (let i = 0; i < 55; i++) {
+      const d = randomDir();
+      d[1] = Math.abs(d[1]) * 0.8 + 0.2;
+      const sp = rand(4, 20) * s;
+      addB(x + d[0] * R * 0.3, cy + d[1] * R * 0.2, z + d[2] * R * 0.3, d[0] * sp, d[1] * sp, d[2] * sp,
+        rand(1.6, 3.0), 0, KIND.fire, rand(6.5, 11) * s, rand(1.0, 1.6), 0.45, 7, 2.2, 2.5 * s);
+    }
+    for (let i = 0; i < 70; i++) {
+      const d = randomDir();
+      d[1] = Math.abs(d[1]);
+      const sp = rand(2, 10) * s;
+      addB(x + d[0] * R * 0.4, cy + d[1] * R * 0.3, z + d[2] * R * 0.4, d[0] * sp, d[1] * sp + rand(2, 8), d[2] * sp,
+        rand(14, 24), rand(0.15, 0.7), KIND.smoke, rand(8, 14) * s, 0.35, 0.08, 4, 1.0, 3 * s);
+    }
+    for (let i = 0; i < 24; i++) {
+      const a = rand(0, Math.PI * 2), sp = rand(14, 34) * s;
+      addB(x + Math.cos(a) * R * 0.5, gy + 2, z + Math.sin(a) * R * 0.5, Math.cos(a) * sp, rand(0.5, 3), Math.sin(a) * sp,
+        rand(6, 10), rand(0.05, 0.3), KIND.dust, rand(4, 7) * s, 0, 0, 0.3, 1.2, 4 * s);
+    }
+    for (let i = 0; i < 30; i++) {
+      const d = randomDir();
+      d[1] = Math.abs(d[1]) * 0.8 + 0.2;
+      const sp = rand(15, 45) * Math.sqrt(s);
+      addB(x, cy, z, d[0] * sp, d[1] * sp, d[2] * sp, rand(4, 8), 0, KIND.debris, rand(0.4, 1.1) * s, rand(0.4, 0.9), 0.12, 0, 0.05, 0);
+    }
+    const dist = Math.hypot(camPos[0] - x, camPos[1] - cy, camPos[2] - z);
+    const arrival = dist / 343;
+    schedule(arrival, () => { shakeAmp = Math.min(3, shakeAmp + (power * 30) / (dist + 20)); });
+    boom(arrival / settings.timeScale, power * 1.8, dist);
+  }
+
+  function randomDetonation() {
+    const a = rand(0, Math.PI * 2), r = rand(0, 18);
+    detonate(Math.cos(a) * r, Math.sin(a) * r, settings.power * rand(0.6, 1.4));
+  }
+
+  function chainReaction() {
+    const a = rand(0, Math.PI * 2);
+    const n = 7;
+    const spacing = 5 * Math.cbrt(settings.power);
+    for (let i = 0; i < n; i++) {
+      const d = (i - (n - 1) / 2) * spacing;
+      schedule(i * 0.14, () => detonate(Math.cos(a) * d, Math.sin(a) * d, settings.power * rand(0.5, 0.9)));
+    }
+  }
+
+  function clearScene() {
+    const enc = device.createCommandEncoder();
+    enc.clearBuffer(particleBuf);
+    enc.clearBuffer(heightBuf);
+    enc.clearBuffer(trkBuf, 16);
+    cpu.crater.fill(0);
+    skidCount = 0; skidHead = 0;
+    device.queue.submit([enc.finish()]);
+    lights.length = 0;
+    scorches.length = 0;
+    emitters.length = 0;
+    craters.length = 0;
+    clearSim();
+    events.length = 0;
+    scratchCount = 0;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Sound: filtered noise rumble + sub thump, synthesized with Web Audio
+  // ---------------------------------------------------------------------------
+  let audio = null;
+  let noiseBuffer = null;
+
+  function ensureAudio() {
+    if (!settings.sound) return;
+    if (!audio) {
+      audio = new AudioContext();
+      const len = audio.sampleRate * 4;
+      noiseBuffer = audio.createBuffer(1, len, audio.sampleRate);
+      const d = noiseBuffer.getChannelData(0);
+      let last = 0;
+      for (let i = 0; i < len; i++) {
+        last = last * 0.96 + (Math.random() * 2 - 1) * 0.3; // brownish noise
+        d[i] = last;
+      }
+    }
+    if (audio.state === 'suspended') audio.resume();
+    loadRecordings();
+  }
+
+  // Real CC0 recordings (assets/sfx/rec): crashes, explosions, tire screech
+  const REC = {};
+  let recLoading = false;
+  function loadRecordings() {
+    if (recLoading || !audio) return;
+    recLoading = true;
+    const files = ['crash1', 'crash2', 'crash3', 'crash4', 'boom1', 'boom2', 'boom3', 'boom4', 'boom5', 'skid1', 'skid2'];
+    const queue = files.slice();
+    const next = () => {
+      const name = queue.shift();
+      if (!name) return;
+      fetch(`assets/sfx/rec/${name}.mp3`).then((r) => r.arrayBuffer()).then((ab) => audio.decodeAudioData(ab))
+        .then((buf) => { REC[name] = buf; }).catch(() => {}).finally(next);
+    };
+    for (let k = 0; k < 3; k++) next();
+  }
+
+  // Explosions go through their own bus: soft compressor (no clipping when several overlap)
+  // plus a short outdoor reverb so the rumble rolls away instead of stopping dead.
+  let boomBus = null;
+  let lastBooms = [];
+  function getBoomBus() {
+    if (boomBus) return boomBus;
+    const comp = audio.createDynamicsCompressor();
+    comp.threshold.value = -20; comp.knee.value = 14; comp.ratio.value = 4;
+    comp.attack.value = 0.012; comp.release.value = 0.45;
+    const master = audio.createGain();
+    master.gain.value = 0.68;
+    comp.connect(master).connect(audio.destination);
+    // reverb: 3 s of decaying, darkening noise
+    const len = Math.round(audio.sampleRate * 3);
+    const ir = audio.createBuffer(2, len, audio.sampleRate);
+    for (let ch = 0; ch < 2; ch++) {
+      const d = ir.getChannelData(ch);
+      let lp = 0;
+      for (let k = 0; k < len; k++) {
+        const t = k / audio.sampleRate;
+        lp += (Math.random() * 2 - 1 - lp) * (0.25 * Math.exp(-t * 1.2) + 0.02);
+        d[k] = lp * Math.exp(-t * 1.9) * (t < 0.06 ? t / 0.06 : 1);
+      }
+    }
+    const verb = audio.createConvolver();
+    verb.buffer = ir;
+    const wet = audio.createGain();
+    wet.gain.value = 0.55;
+    verb.connect(wet).connect(comp);
+    boomBus = { dry: comp, verb };
+    return boomBus;
+  }
+
+  function boom(delay, power, dist) {
+    if (!settings.sound || !audio || audio.state !== 'running') return;
+    const bus = getBoomBus();
+    const t0 = audio.currentTime + delay;
+    // overlapping booms: each extra one in a burst is quieter, so barrages don't pile up
+    lastBooms = lastBooms.filter((t) => Math.abs(t - t0) < 0.25);
+    const crowd = 1 / (1 + lastBooms.length * 0.6);
+    lastBooms.push(t0);
+    const vol = Math.min(0.75, (power * 24) / (dist + 25)) * crowd * 0.5;
+    const slow = 1 / Math.max(settings.timeScale, 0.25);
+    const pitch = (0.85 + Math.random() * 0.3) / slow;      // every boom a little different
+    const near = Math.max(0, 1 - dist / 140);                  // close blasts keep some bite
+    const out = (node, g, send) => {
+      node.connect(g); g.connect(bus.dry);
+      const s2 = audio.createGain(); s2.gain.value = send; g.connect(s2).connect(bus.verb);
+    };
+    const env = (g, peak, att, dec) => {
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.linearRampToValueAtTime(peak, t0 + att);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + dec);
+    };
+    const noise = (rate) => {
+      const src = audio.createBufferSource();
+      src.buffer = noiseBuffer;
+      src.playbackRate.value = rate;
+      return src;
+    };
+    const off = Math.random() * 2;
+
+    // 1. Deep round thump (the part you feel)
+    const sub = audio.createOscillator();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(58 * pitch, t0);
+    sub.frequency.exponentialRampToValueAtTime(30 * pitch, t0 + 0.7 * slow);
+    const sg = audio.createGain(); env(sg, vol * (REC.boom3 ? 0.55 : 1), 0.025, 1.1 * slow);
+    out(sub, sg, 0.1);
+    sub.start(t0); sub.stop(t0 + 1.2 * slow);
+
+    // RECORDED BLAST: the real explosion carries the sound; the sub above adds chest weight
+    const pickRec = (names) => { const ok = names.filter((n) => REC[n]); return ok.length ? REC[ok[Math.floor(Math.random() * ok.length)]] : null; };
+    const main = power > 0.7 ? pickRec(['boom3', 'boom4', 'boom3']) : pickRec(['boom4', 'boom5', 'boom3']);
+    if (main) {
+      const play = (buf, gain, rate, lpHz, send, offset = 0, at = t0) => {
+        const src = audio.createBufferSource(); src.buffer = buf; src.playbackRate.value = rate;
+        const lp = audio.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = lpHz; lp.Q.value = 0.5;
+        const g = audio.createGain(); g.gain.value = gain;
+        src.connect(lp); out(lp, g, send);
+        src.start(at, offset);
+      };
+      // distance: darker, a bit slower, more reverb
+      const lpHz = Math.max(700, 16000 * Math.exp(-dist / 90));
+      const rate = pitch * (1 - Math.min(0.15, dist / 1500));
+      play(main, vol * 1.9, rate, lpHz, 0.25 + (1 - near) * 0.35);
+      // big blasts: a long rolling tail underneath
+      if (power > 0.9) {
+        const tailBuf = pickRec(['boom1', 'boom2']);
+        if (tailBuf) play(tailBuf, vol * 0.55, rate * 0.9, Math.min(lpHz, 2500), 0.5, 0.2, t0 + 0.08);
+      }
+      return;
+    }
+
+    // (fallback while recordings load) 2. Punch: a short body tone an octave up
+    const pu = audio.createOscillator();
+    pu.type = 'triangle';
+    pu.frequency.setValueAtTime(120 * pitch, t0);
+    pu.frequency.exponentialRampToValueAtTime(45 * pitch, t0 + 0.25 * slow);
+    const pg = audio.createGain(); env(pg, vol * 0.35, 0.008, 0.35 * slow);
+    out(pu, pg, 0.15);
+    pu.start(t0); pu.stop(t0 + 0.4 * slow);
+
+    // 3. Warm body: low-passed noise, darker with distance
+    const body = noise(pitch);
+    const bl = audio.createBiquadFilter();
+    bl.type = 'lowpass'; bl.Q.value = 0.6;
+    bl.frequency.setValueAtTime(Math.max(220, 1100 - dist * 4) * pitch, t0);
+    bl.frequency.exponentialRampToValueAtTime(70, t0 + 1.8 * slow);
+    const bg = audio.createGain(); env(bg, vol * 0.9, 0.03, 2.4 * slow);
+    body.connect(bl); out(bl, bg, 0.45);
+    body.start(t0, off); body.stop(t0 + 2.6 * slow);
+
+    // 4. A soft crack up close only (short, band-limited, never harsh)
+    if (near > 0.05) {
+      const cr = noise(1);
+      const bp = audio.createBiquadFilter();
+      bp.type = 'bandpass'; bp.frequency.value = 1400 * pitch; bp.Q.value = 0.8;
+      const cg = audio.createGain(); env(cg, vol * 0.22 * near, 0.004, 0.09 * slow);
+      cr.connect(bp); out(bp, cg, 0.3);
+      cr.start(t0, off + 1); cr.stop(t0 + 0.12 * slow);
+    }
+
+    // 5. Rolling tail: low rumble that swells and rolls away like distant thunder
+    const tail = noise(0.6 * pitch);
+    const tl = audio.createBiquadFilter();
+    tl.type = 'lowpass'; tl.frequency.value = 150; tl.Q.value = 0.5;
+    const tg = audio.createGain();
+    const tp = vol * 0.55, ts = t0 + 0.12 * slow;
+    tg.gain.setValueAtTime(0.0001, t0);
+    tg.gain.linearRampToValueAtTime(tp, ts + 0.35 * slow);
+    tg.gain.exponentialRampToValueAtTime(0.0001, ts + (3.2 + power) * slow);
+    const lfo = audio.createOscillator(); lfo.frequency.value = 2.2 + Math.random() * 2;
+    const lg = audio.createGain(); lg.gain.value = tp * 0.35;
+    lfo.connect(lg).connect(tg.gain);
+    tail.connect(tl); out(tl, tg, 0.6);
+    tail.start(t0, off + 0.5); tail.stop(ts + (3.4 + power) * slow);
+    lfo.start(t0); lfo.stop(ts + (3.4 + power) * slow);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Per-frame CPU update + uniforms
+  // ---------------------------------------------------------------------------
+  function updateScene(dt) {
+    simTime += dt;
+
+    for (let i = events.length - 1; i >= 0; i--) {
+      if (events[i].t <= simTime) {
+        const e = events[i];
+        events.splice(i, 1);
+        e.fn();
+      }
+    }
+
+    for (let i = lights.length - 1; i >= 0; i--) {
+      const l = lights[i];
+      l.t += dt;
+      l.intensity = l.i0 * (3 * Math.exp(-l.t * 14) + Math.exp(-l.t * l.cool * 1.3));
+      l.py = l.y + Math.min(l.t * l.rise, l.maxRise);
+      if (l.intensity < l.i0 * 0.01) lights.splice(i, 1);
+    }
+
+    for (const s of scorches) s[3] = Math.max(0.35, s[3] - dt * 0.004);
+
+    // Craters forming this frame: add the slice of depth for [age, age + dt]
+    const FORM = 0.25;
+    let nc = 0;
+    craterU.fill(0);
+    for (const c of craters) {
+      const a0 = Math.min(c.age, FORM), a1 = Math.min(c.age + dt, FORM);
+      c.age += dt;
+      if (a1 > a0 && nc < 8) {
+        craterU.set([c.x, c.z, c.radius, (c.depth * a1) / FORM], 4 + nc * 4);
+        nc++;
+      }
+    }
+    craterU[0] = nc;
+    if (nc > 0) craterDirty = true;
+    while (craters.length && craters[0].age > FORM) craters.shift();
+    device.queue.writeBuffer(craterBuf, 0, craterU);
+
+    for (const e of emitters) e.age += dt;
+    while (emitters.length && emitters[0].age > 0.6) emitters.shift();
+  }
+
+  function writeUniforms(dt) {
+    const u = uniforms;
+    u.set(viewProj, 0);
+    u.set(invViewProj, 16);
+    u.set(camPos, 32); u[35] = simTime;
+    u.set(camRight, 36); u[39] = dt;
+    u.set(camUp, 40); u[43] = 9.81;
+    u[44] = settings.wind; u[45] = 0; u[46] = settings.wind * 0.3;
+
+    const active = lights.slice().sort((a, b) => b.intensity - a.intensity).slice(0, 8);
+    u[47] = active.length;
+    // Eye adaptation: right next to a fireball the scene is lit many times brighter than by the sun;
+    // stop down quickly (and recover over ~1 s) so it doesn't turn into a white screen
+    let E = 0;
+    for (const l of active) { const dx = l.x - camPos[0], dy = l.py - camPos[1], dz = l.z - camPos[2]; E += l.intensity / (dx * dx + dy * dy + dz * dz + 9); }
+    const adaptT = 1 / (1 + Math.max(0, E - 3) / 6);   // only a really close fireball changes anything
+    const ad = adaptT < (writeUniforms.adapt ?? 1) ? 1 - Math.exp(-dt * 8) : 1 - Math.exp(-dt * 1.4);
+    writeUniforms.adapt = (writeUniforms.adapt ?? 1) + (adaptT - (writeUniforms.adapt ?? 1)) * (dt > 0 ? ad : 1);
+    if (!isFinite(writeUniforms.adapt)) writeUniforms.adapt = 1;
+    window.__adaptDbg = writeUniforms.adapt;
+    u[48] = settings.exposure * writeUniforms.adapt * (window.SKY.night ? 2.1 : 1); u[49] = settings.bloom; u[50] = 0; u[51] = scorches.length;
+    active.forEach((l, i) => {
+      const o = 52 + i * 4;
+      u[o] = l.x; u[o + 1] = l.py; u[o + 2] = l.z; u[o + 3] = l.intensity;
+    });
+    scorches.forEach((s, i) => u.set(s, 84 + i * 4));
+    const q = fluidQ();
+    u[148] = DOMAIN.min[0]; u[149] = DOMAIN.min[1]; u[150] = DOMAIN.min[2]; u[151] = sim.cs;
+    u[152] = sim.nx * sim.cs; u[153] = sim.ny * sim.cs; u[154] = sim.nz * sim.cs; u[155] = fluidSched.used ? q.steps : 0;
+    u[156] = sim.nx; u[157] = sim.ny; u[158] = sim.nz; u[159] = q.stepScale;
+    if (game) game.fillUniforms(u); else u.fill(0, 160, 204);
+    u[198] = meshCenter[0]; u[199] = meshCenter[1];
+    device.queue.writeBuffer(uniformBuf, 0, u);
+
+    // Fluid scheduling: full rate while something feeds it, then every 2nd / 3rd frame as the smoke calms
+    const feeding = emitters.length > 0 || trailCount > 0;
+    if (feeding) { fluidSched.used = true; fluidSched.calm = 0; } else fluidSched.calm += dt;
+    fluidSched.acc += Math.min(dt, 1 / 30);
+    const every = fluidSched.calm < 2.5 ? 1 : fluidSched.calm < 20 ? 2 : 3;
+    fluidSched.run = fluidSched.used && (++fluidSched.frame % every === 0 || feeding);
+    // even count: the Jacobi ping-pong must end in P0, which the projection reads
+    fluidSched.iters = 2 * Math.ceil(fluidQ().jacobi * (fluidSched.calm < 6 ? 0.7 : 0.4) / 2);
+    const su = simU;
+    su[0] = sim.nx; su[1] = sim.ny; su[2] = sim.nz; su[3] = Math.min(fluidSched.acc, 1 / 12);
+    if (fluidSched.run) fluidSched.acc = 0;
+    su[4] = sim.cs; su[5] = simTime; su[6] = 5.0; su[7] = 0.7;
+    su[8] = settings.turbulence; su[9] = 0.3; su[10] = 0.01; su[11] = 0.06;
+    su[12] = settings.wind; su[13] = 0; su[14] = settings.wind * 0.3; su[15] = emitters.length;
+    su[16] = DOMAIN.min[0]; su[17] = DOMAIN.min[1]; su[18] = DOMAIN.min[2]; su[19] = 3.5;
+    su.fill(0, 20);
+    emitters.forEach((e, i) => {
+      if (i >= 8) return;   // the solver reads 8
+      const o = 20 + i * 8;
+      su[o] = e.x; su[o + 1] = e.y; su[o + 2] = e.z; su[o + 3] = e.radius;
+      su[o + 4] = e.age; su[o + 5] = e.fuel; su[o + 6] = e.soot; su[o + 7] = e.blast;
+      const x = 216 + i * 4;
+      su[x] = e.heat ?? 1; su[x + 1] = e.dirt ?? 0; su[x + 2] = e.stretch ?? 1; su[x + 3] = e.ring ?? 1;
+    });
+    // car as a moving obstacle in the smoke
+    const cf = game && game.carFluid ? game.carFluid() : null;
+    if (cf) {
+      su[248] = cf.pos[0]; su[249] = cf.pos[1]; su[250] = cf.pos[2]; su[251] = 1;
+      su[252] = cf.vel[0]; su[253] = cf.vel[1]; su[254] = cf.vel[2];
+      su[256] = cf.fwd[0]; su[257] = cf.fwd[1];
+    }
+    su[84] = trailCount;
+    su.set(trailSegs.subarray(0, trailCount * 8), 88);
+    trailCount = 0;
+    device.queue.writeBuffer(simBuf, 0, su);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Frame
+  // ---------------------------------------------------------------------------
+  // ---- Optional GPU profiler (?profile): per-pass timestamps, averaged into window.__gpuProf (ms)
+  const prof = { labels: [], n: 0, pending: false, avg: {} };
+  if (PROFILE) {
+    prof.qs = device.createQuerySet({ type: 'timestamp', count: 64 });
+    prof.resolve = device.createBuffer({ size: 64 * 8, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC });
+    prof.read = device.createBuffer({ size: 64 * 8, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    window.__gpuProf = prof.avg;
+  }
+  function tw(label) {
+    if (!PROFILE || prof.pending || prof.n >= 32) return undefined;
+    const i = prof.n++;
+    prof.labels[i] = label;
+    return { querySet: prof.qs, beginningOfPassWriteIndex: i * 2, endOfPassWriteIndex: i * 2 + 1 };
+  }
+
+  // Benchmark hook (debug): GPU throughput with selected passes skipped
+  const SKIP = {};
+  // A/B: median of interleaved runs, base vs each variant (ms per frame)
+  window.__ab = async (variants, frames = 90, reps = 5) => {
+    const r = { base: [] }; for (const k in variants) r[k] = [];
+    for (let i = 0; i < reps; i++) {
+      r.base.push(await window.__bench(frames));
+      for (const k in variants) r[k].push(await window.__bench(frames, variants[k]));
+    }
+    const med = (a) => a.slice().sort((x, y) => x - y)[a.length >> 1];
+    const o = {}; for (const k in r) o[k] = med(r[k]); return o;
+  };
+  window.__bench = async (frames = 60, skip = {}, scale = 1) => {
+    Object.assign(SKIP, skip);
+    await device.queue.onSubmittedWorkDone();
+    const t0 = performance.now();
+    for (let i = 0; i < frames; i++) renderFrame(1 / 60);
+    await device.queue.onSubmittedWorkDone();
+    const ms = (performance.now() - t0) / frames;
+    for (const k in skip) delete SKIP[k];
+    return +ms.toFixed(2);
+  };
+
+  const fluidSched = { used: false, calm: 1e9, acc: 0, frame: 0, run: false, iters: 20 };
+  // Smoke-gone check: every ~0.8 s once nothing feeds the smoke, read back the low-res field; when it's
+  // all but empty, the fluid sim and the volume ray-march stop entirely until the next explosion.
+  const emptyCheck = { buf: null, pending: false, next: 0, quiet: 0 };
+  window.__fluidSched = fluidSched;
+  const half2f = (h) => { const e = (h >> 10) & 31, m = h & 1023, sg = h >> 15 ? -1 : 1;
+    return e === 0 ? sg * m * 5.96e-8 : e === 31 ? 0 : sg * (1 + m / 1024) * 2 ** (e - 15); };
+  function scheduleEmptyCheck(enc, now) {
+    if (!fluidSched.used || emptyCheck.pending || fluidSched.calm < 3 || now < emptyCheck.next) return false;
+    const [lx, ly, lz] = sim.lowDims, row = Math.ceil(lx * 8 / 256) * 256;
+    const size = row * ly * lz;
+    if (!emptyCheck.buf || emptyCheck.buf.size !== size) {
+      if (emptyCheck.buf) emptyCheck.buf.destroy();
+      emptyCheck.buf = device.createBuffer({ size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    }
+    enc.copyTextureToBuffer({ texture: sim.LOW }, { buffer: emptyCheck.buf, bytesPerRow: row, rowsPerImage: ly }, [lx, ly, lz]);
+    emptyCheck.pending = true; emptyCheck.next = now + 800; emptyCheck.row = row;
+    return true;
+  }
+  function readEmptyCheck() {
+    const b = emptyCheck.buf, simRef = sim;
+    b.mapAsync(GPUMapMode.READ).then(() => {
+      const u16 = new Uint16Array(b.getMappedRange());
+      const [lx, ly, lz] = simRef.lowDims, rowH = emptyCheck.row / 2;
+      let mx = 0;
+      for (let z = 0; z < lz; z++) for (let y = 0; y < ly; y++) {
+        const o = (z * ly + y) * rowH;
+        for (let x = 0; x < lx; x++) { const d = half2f(u16[o + x * 4]), t = half2f(u16[o + x * 4 + 1]); if (d > mx) mx = d; if (t * 0.1 > mx) mx = t * 0.1; }
+      }
+      b.unmap();
+      emptyCheck.pending = false;
+      if (simRef !== sim) return;
+      emptyCheck.quiet = mx < 0.0015 ? emptyCheck.quiet + 1 : 0;
+      if (emptyCheck.quiet >= 2 && fluidSched.calm > 3 && !emitters.length) { fluidSched.used = false; emptyCheck.quiet = 0; }
+    }).catch(() => { emptyCheck.pending = false; });
+  }
+  // Keep GPU time under ~14 ms (60 fps with margin); climb back to full sharpness when there's headroom
+  function adaptResolution(now) {
+    if (window.__noDynRes || !dyn.ema || now - dyn.lastChange < 900) return;
+    // Budget follows the display: ~7 ms on a 120 Hz ProMotion screen, ~14 ms at 60 Hz
+    const vsync = dyn.vsync || 16.7;
+    const budget = vsync * 0.85;
+    let next = dyn.scale;
+    // Lower resolution before frames get dropped: as soon as the GPU runs over budget
+    if (dyn.ema > budget * 1.1 && dyn.frameMs > vsync * 1.05 && dyn.scale > 0.55) {
+      next = Math.max(0.55, dyn.scale * Math.sqrt(budget * 0.9 / dyn.ema));
+      dyn.goodFor = 0;
+    } else if (dyn.ema < budget * 0.65 && dyn.scale < 1.2) {
+      // plenty of headroom for a while: sharpen (up to 1.2x the preset, e.g. 1.5x on Retina)
+      dyn.goodFor += now - (dyn.lastCheck || now);
+      if (dyn.goodFor > 2000) next = Math.min(1.2, dyn.scale + 0.1);
+    } else dyn.goodFor = 0;
+    dyn.lastCheck = now;
+    next = Math.round(next * 20) / 20;
+    if (next !== dyn.scale) {
+      dyn.scale = next;
+      dyn.lastChange = now;
+      dyn.goodFor = 0;
+      dyn.ema = 0;
+      createTargets();
+    }
+  }
+
+  function renderFrame(dt) {
+    flushSpawns();
+    writeUniforms(dt);
+
+    const enc = device.createCommandEncoder();
+
+    if (PROFILE && !prof.pending) prof.n = 0;
+    let cp = enc.beginComputePass({ timestampWrites: tw('terrain+particles sim') });
+    if (craterU[0] > 0) {
+      cp.setPipeline(craterPipeline);
+      cp.setBindGroup(0, craterBG);
+      cp.dispatchWorkgroups(HM_N / 16, HM_N / 16);
+    }
+    stampPrints(cp);
+    stepWaves(cp, dt);
+    if (!SKIP.grass) {
+      device.queue.writeBuffer(grassArgs, 0, grassArgsInit);
+      cp.setPipeline(grassBuildPipeline);
+      cp.setBindGroup(0, grassBuildBG);
+      cp.dispatchWorkgroups(GRASS_N / 16, GRASS_N / 16);
+    }
+    if (rutCount > 0) {
+      rutU[0] = rutCount;
+      device.queue.writeBuffer(rutBuf, 0, rutU);
+      cp.setPipeline(rutPipeline);
+      cp.setBindGroup(0, rutBG);
+      cp.dispatchWorkgroups(HM_N / 16, HM_N / 16);
+      rutCount = 0;
+    }
+    if (!SKIP.particles) {
+      cp.setPipeline(simPipeline);
+      cp.setBindGroup(0, simBG);
+      cp.dispatchWorkgroups(Math.ceil(MAX_PARTICLES / 256));
+    }
+
+    cp.end();
+    cp = enc.beginComputePass({ timestampWrites: tw('fluid sim') });
+    // Fluid step
+    const gx = Math.ceil(sim.nx / 4), gy = Math.ceil(sim.ny / 4), gz = Math.ceil(sim.nz / 4);
+    const run = (pass, bg) => { cp.setPipeline(pass.pipeline); cp.setBindGroup(0, bg); cp.dispatchWorkgroups(gx, gy, gz); };
+    if (!SKIP.fluid && fluidSched.run) {
+    run(P_.curl, sim.bg.curl);
+    run(P_.forces, sim.bg.forces);
+    run(P_.advect, sim.bg.advect);
+    run(P_.div, sim.bg.div);
+    const iters = fluidSched.iters;
+    for (let i = 0; i < iters; i++) run(P_.jacobi, i % 2 === 0 ? sim.bg.jacA : sim.bg.jacB);
+    run(P_.project, sim.bg.project);
+    run(P_.scalars, sim.bg.scalars);
+    }
+    cp.end();
+    if (fluidSched.run && !SKIP.fluid) {
+    enc.copyTextureToTexture({ texture: sim.S2 }, { texture: sim.S }, [sim.nx, sim.ny, sim.nz]);
+    const cp2 = enc.beginComputePass({ timestampWrites: tw('fluid lowres') });
+    cp2.setPipeline(P_.lowres.pipeline);
+    cp2.setBindGroup(0, sim.bg.lowres);
+    cp2.dispatchWorkgroups(Math.ceil(sim.lowDims[0] / 4), Math.ceil(sim.lowDims[1] / 4), Math.ceil(sim.lowDims[2] / 4));
+    cp2.end();
+    }
+
+    const main = enc.beginRenderPass({
+      colorAttachments: [{ view: targets.hdrView, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }],
+      depthStencilAttachment: { view: targets.depthView, depthLoadOp: 'clear', depthStoreOp: 'store', depthClearValue: 1 },
+      timestampWrites: tw('sky+terrain+meshes'),
+    });
+    main.setPipeline(skyPipeline);
+    main.setBindGroup(0, skyBG);
+    main.draw(3);
+    if (!SKIP.terrain) {
+      main.setPipeline(terrainPipeline);
+      main.setBindGroup(0, terrainBG);
+      main.setIndexBuffer(terrainIB, 'uint32');
+      if (window.__noCull) { terrainRuns.length = 0; terrainRuns.push([0, TER_N * TER_N * 6]); } else cullTerrain(viewProj);
+      for (const [first, count] of terrainRuns) main.drawIndexed(count, 1, first);
+      window.__terrainTris = terrainRuns.reduce((a, r) => a + r[1], 0) / 3;
+    }
+    if (!SKIP.grass) {
+      main.setPipeline(grassDrawPipeline);
+      main.setBindGroup(0, grassDrawBG);
+      main.drawIndirect(grassArgs, 0);
+    }
+    if (skidCount) {
+      main.setPipeline(skidPipeline);
+      main.setBindGroup(0, skidBG);
+      main.setVertexBuffer(0, skidVB);
+      main.draw(skidCount * 6);
+    }
+    if (game) {
+      const draws = game.instances().slice(0, MAX_INST);
+      if (draws.length) {
+        draws.forEach((d, i) => {
+          instData.set(d.m, i * 24);
+          instData.set(d.color, i * 24 + 16);
+          instData.set(d.emit, i * 24 + 20);
+        });
+        device.queue.writeBuffer(instBuf, 0, instData, 0, draws.length * 24);
+        main.setPipeline(meshPipeline);
+        main.setBindGroup(0, meshBG);
+        main.setVertexBuffer(0, meshVB);
+        main.setIndexBuffer(meshIB, 'uint32');
+        // consecutive draws of the same mesh go out as one instanced call
+        for (let i = 0; i < draws.length;) {
+          const d = draws[i], r = meshes.ranges[d.key];
+          let j = i + 1;
+          while (j < draws.length && draws[j].key === d.key && !draws[j].glow && !d.glow) j++;
+          if (r && !d.glow) main.drawIndexed(r.count, j - i, r.first, r.base, i);
+          i = j;
+        }
+        if (draws.some((d) => d.glow)) {
+          main.setPipeline(glowPipeline);
+          main.setBindGroup(0, glowBG);
+          draws.forEach((d, i) => {
+            const r = meshes.ranges[d.key];
+            if (r && d.glow) main.drawIndexed(r.count, 1, r.first, r.base, i);
+          });
+        }
+      }
+    }
+    main.end();
+
+    // Volumetric ray-march at reduced resolution, then composite over the scene
+    const vp = enc.beginRenderPass({
+      colorAttachments: [{ view: targets.volView, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] },
+        { view: targets.volFrontView, loadOp: 'clear', storeOp: 'store', clearValue: [60000, 0, 0, 1] }],
+      timestampWrites: tw('volume+clouds march'),
+    });
+    if (!SKIP.volume) {
+      vp.setPipeline(volumePipeline);
+      vp.setBindGroup(0, sim.volumeBG);
+      vp.setBindGroup(1, targets.volDepthBG);
+      vp.draw(3);
+    }
+    vp.end();
+    if (!SKIP.volume) {
+      const up = enc.beginRenderPass({ colorAttachments: [{ view: targets.hdrView, loadOp: 'load', storeOp: 'store' }] });
+      up.setPipeline(volUpPipeline);
+      up.setBindGroup(0, targets.volUpBG);
+      up.draw(3);
+      up.end();
+    }
+
+    const pp = enc.beginRenderPass({
+      colorAttachments: [{ view: targets.hdrView, loadOp: 'load', storeOp: 'store' }],
+      depthStencilAttachment: { view: targets.depthView, depthLoadOp: 'load', depthStoreOp: 'store' },
+      timestampWrites: tw('composite vol + particles'),
+    });
+    if (!SKIP.particleDraw) {
+      pp.setPipeline(particlePipeline);
+      pp.setBindGroup(0, particleBG);
+      pp.setBindGroup(1, targets.particleVolBG);
+      pp.draw(6, MAX_PARTICLES);
+    }
+    pp.end();
+
+    // Bloom down chain
+    for (let i = 0; i < (SKIP.bloom ? 0 : BLOOM_LEVELS); i++) {
+      const pass = enc.beginRenderPass({
+        colorAttachments: [{ view: targets.bloomViews[i], loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }],
+        timestampWrites: tw('bloom down ' + i),
+      });
+      pass.setPipeline(i === 0 ? downFirstPipeline : downPipeline);
+      pass.setBindGroup(0, i === 0 ? targets.hdrBG : targets.bloomBGs[i - 1]);
+      pass.draw(3);
+      pass.end();
+    }
+    // Bloom up chain (additive)
+    for (let i = SKIP.bloom ? 0 : BLOOM_LEVELS - 1; i > 0; i--) {
+      const pass = enc.beginRenderPass({
+        colorAttachments: [{ view: targets.bloomViews[i - 1], loadOp: 'load', storeOp: 'store' }],
+      });
+      pass.setPipeline(upPipeline);
+      pass.setBindGroup(0, targets.bloomBGs[i]);
+      pass.draw(3);
+      pass.end();
+    }
+
+    const out = enc.beginRenderPass({
+      colorAttachments: [{ view: context.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }],
+      timestampWrites: tw('final composite'),
+    });
+    out.setPipeline(compositePipeline);
+    out.setBindGroup(0, targets.compositeBG);
+    out.draw(3);
+    out.end();
+
+    const doEmpty = scheduleEmptyCheck(enc, performance.now());
+    let readback = false;
+    if (craterDirty && !craterReadPending) {
+      enc.copyBufferToBuffer(heightBuf, 0, craterStaging, 0, HM_N * HM_N * 4);
+      craterDirty = false;
+      craterReadPending = true;
+      readback = true;
+    }
+    let profRead = false;
+    if (PROFILE && !prof.pending && prof.n) {
+      enc.resolveQuerySet(prof.qs, 0, prof.n * 2, prof.resolve, 0);
+      enc.copyBufferToBuffer(prof.resolve, 0, prof.read, 0, prof.n * 16);
+      prof.pending = true;
+      profRead = true;
+    }
+    device.queue.submit([enc.finish()]);
+    if (doEmpty) readEmptyCheck();
+    if (!dyn.pending) {
+      // Time from submit to completion ~ GPU cost of this frame (plus any backlog, which also means "too slow")
+      dyn.pending = true;
+      const t0 = performance.now();
+      device.queue.onSubmittedWorkDone().then(() => {
+        const ms = performance.now() - t0;
+        dyn.ema = dyn.ema ? dyn.ema * 0.85 + ms * 0.15 : ms;
+        dyn.pending = false;
+      });
+    }
+    if (profRead) {
+      prof.read.mapAsync(GPUMapMode.READ).then(() => {
+        const t = new BigInt64Array(prof.read.getMappedRange().slice(0));
+        prof.read.unmap();
+        const frame = { TOTAL: 0 };
+        for (let i = 0; i < prof.n; i++) {
+          const key = prof.labels[i].replace(/ \d+$/, '');
+          const ms = Number(t[i * 2 + 1] - t[i * 2]) / 1e6;
+          if (!(ms >= 0 && ms < 1000)) continue;
+          frame[key] = (frame[key] || 0) + ms;
+          frame.TOTAL += ms;
+        }
+        for (const k in frame) prof.avg[k] = prof.avg[k] === undefined ? frame[k] : prof.avg[k] * 0.9 + frame[k] * 0.1;
+        prof.pending = false;
+      });
+    }
+    if (readback) {
+      const c = terrain.near.slice();
+      craterStaging.mapAsync(GPUMapMode.READ).then(() => {
+        cpu.crater.set(new Float32Array(craterStaging.getMappedRange()));
+        cpu.craterC = c;
+        craterStaging.unmap();
+        craterReadPending = false;
+      });
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Input
+  // ---------------------------------------------------------------------------
+  const drag = { active: false, moved: 0, x: 0, y: 0 };
+
+  canvas.addEventListener('pointerdown', (e) => {
+    ensureAudio();
+    if (game && game.active) return;
+    drag.active = true; drag.moved = 0; drag.x = e.clientX; drag.y = e.clientY;
+    canvas.setPointerCapture(e.pointerId);
+  });
+  canvas.addEventListener('pointermove', (e) => {
+    if (!drag.active) return;
+    const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+    drag.x = e.clientX; drag.y = e.clientY;
+    drag.moved += Math.abs(dx) + Math.abs(dy);
+    cam.yaw -= dx * 0.005;
+    cam.pitch = clamp(cam.pitch + dy * 0.004, 0.0, 1.45);
+  });
+  canvas.addEventListener('pointerup', (e) => {
+    if (!drag.active || (game && game.active)) { drag.active = false; return; }
+    drag.active = false;
+    if (drag.moved < 6) {
+      const hit = pickGround(e.clientX, e.clientY);
+      if (hit && Math.hypot(hit[0], hit[1]) < 400) detonate(hit[0], hit[1]);
+    }
+  });
+  canvas.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    if (game && game.active) { game.zoom(e.deltaY); return; }
+    cam.dist = clamp(cam.dist * Math.exp(e.deltaY * 0.001), 12, 300);
+  }, { passive: false });
+
+  const panel = document.getElementById('panel');
+  const presetSel = document.getElementById('preset');
+  window.addEventListener('keydown', (e) => {
+    if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
+    ensureAudio();
+    const k = e.key.toLowerCase();
+    if (k === 'h') { panel.classList.toggle('hidden'); return; }
+    if (k === 'p') {   // toggle explosion particles (works while driving)
+      const bp = document.getElementById('boomParticles');
+      bp.checked = !bp.checked; bp.dispatchEvent(new Event('change'));
+      if (game && game.popup) game.popup(bp.checked ? 'PARTICLES ON' : 'PARTICLES OFF');
+      return;
+    }
+    if (game && game.active) return; // keys drive the car while playing
+    if (k === ' ') { e.preventDefault(); randomDetonation(); }
+    else if (k === 'c') chainReaction();
+    else if (k === 'x') clearScene();
+    else if (k === 'm') setSound(!settings.sound);
+    else if (k === 'h') panel.classList.toggle('hidden');
+    else if (k >= '0' && k <= '9' && k.length === 1) {
+      settings.preset = ['emberBurst', 'fireball', 'highExplosive', 'thermobaric', 'airburst', 'cluster', 'napalm', 'mushroom', 'dirtGeyser', 'fireColumn'][+k];
+      presetSel.value = settings.preset;
+    }
+  });
+
+  // Panel bindings
+  function bindRange(id, key, fmt) {
+    const input = document.getElementById(id);
+    const out = document.getElementById(id + 'Val');
+    const apply = () => { settings[key] = parseFloat(input.value); out.textContent = fmt(settings[key]); };
+    input.addEventListener('input', apply);
+    apply();
+  }
+  bindRange('power', 'power', (v) => v.toFixed(2) + '×');
+  bindRange('wind', 'wind', (v) => v + ' m/s');
+  bindRange('timeScale', 'timeScale', (v) => v.toFixed(2) + '×');
+  bindRange('exposure', 'exposure', (v) => v.toFixed(2));
+  bindRange('bloom', 'bloom', (v) => v.toFixed(2));
+  bindRange('turbulence', 'turbulence', (v) => v.toFixed(1));
+
+  presetSel.addEventListener('change', () => { settings.preset = presetSel.value; });
+  const qualitySel = document.getElementById('quality');
+  qualitySel.addEventListener('change', () => { settings.quality = qualitySel.value; createSim(); createTargets(); });
+  // Menu icons (inline SVG, drawn with the current text color)
+  const ICONS = {
+    cog: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>',
+    sound: '<path d="M11 5 6 9H2v6h4l5 4V5z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M19 5a10 10 0 0 1 0 14"/>',
+    muted: '<path d="M11 5 6 9H2v6h4l5 4V5z"/><line x1="22" y1="9" x2="16" y2="15"/><line x1="16" y1="9" x2="22" y2="15"/>',
+    map: '<path d="M3 6l6-3 6 3 6-3v15l-6 3-6-3-6 3z"/><path d="M9 3v15"/><path d="M15 6v15"/>',
+    sparkles: '<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/><path d="M5 2l.6 1.4L7 4l-1.4.6L5 6l-.6-1.4L3 4l1.4-.6z"/>',
+    shake: '<rect x="7" y="3" width="10" height="18" rx="2"/><path d="M3 8v8"/><path d="M21 8v8"/>',
+    moon: '<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>',
+    sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
+    burst: '<path d="M12 2l2 5.5 5-3-2.2 5.3L22 12l-5.2 2.2 2.2 5.3-5-3L12 22l-2-5.5-5 3 2.2-5.3L2 12l5.2-2.2L5 4.5l5 3z"/><circle cx="12" cy="12" r="2.5"/>',
+  };
+  const setIcon = (el, name) => { el.innerHTML = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">' + ICONS[name] + '</svg>'; };
+  document.querySelectorAll('[data-icon]').forEach((el) => setIcon(el, el.dataset.icon));
+
+  // Screen shake from explosions: on/off, remembered
+  try { settings.shake = localStorage.getItem('boomrun.shake') !== '0'; } catch (e) { settings.shake = true; }
+  const shakeBtn = document.getElementById('shakeBtn');
+  function setShake(on) {
+    settings.shake = on;
+    shakeBtn.querySelector('.cap').textContent = on ? 'Shake' : 'No shake';
+    shakeBtn.classList.toggle('off', !on);
+    shakeBtn.title = 'Screen shake on explosions (K)';
+    try { localStorage.setItem('boomrun.shake', on ? '1' : '0'); } catch (e) { /* storage blocked */ }
+  }
+  setShake(settings.shake);
+  shakeBtn.addEventListener('click', (e) => { e.stopPropagation(); setShake(!settings.shake); });
+  window.addEventListener('keydown', (e) => { if (e.key.toLowerCase() === 'k' && !e.repeat && !(e.target instanceof HTMLInputElement)) setShake(!settings.shake); });
+  const bqBtn = document.getElementById('boomQBtn');
+  function setBoomQuality(q) {
+    settings.boomQ = q;
+    bqBtn.querySelector('.cap').textContent = BOOMQ[q].label;
+    bqBtn.title = 'Explosion quality (G)';
+    try { localStorage.setItem('boomrun.boomQ', q); } catch (e) { /* storage blocked */ }
+  }
+  setBoomQuality(settings.boomQ);
+  const cycleBoomQ = () => {
+    setBoomQuality(BOOMQ_ORDER[(BOOMQ_ORDER.indexOf(settings.boomQ) + 1) % BOOMQ_ORDER.length]);
+    createSim(); createTargets();
+  };
+  bqBtn.addEventListener('click', (e) => { e.stopPropagation(); cycleBoomQ(); });
+  window.addEventListener('keydown', (e) => { if (e.key.toLowerCase() === 'g' && !e.repeat && !(e.target instanceof HTMLInputElement)) cycleBoomQ(); });
+  const bpChk = document.getElementById('boomParticles');
+  const bpBtn = document.getElementById('particlesBtn');
+  function setBoomParticles(on) {
+    settings.boomParticles = on;
+    bpChk.checked = on;
+    bpBtn.classList.toggle('off', !on);
+    bpBtn.title = on ? 'Explosion particles: on (P)' : 'Explosion particles: off (P)';
+    bpBtn.querySelector('.cap').textContent = on ? 'Particles' : 'No particles';
+    try { localStorage.setItem('boomrun.boomParticles', on ? '1' : '0'); } catch (e) { /* storage blocked */ }
+  }
+  window.setBoomParticles = setBoomParticles;
+  setBoomParticles(settings.boomParticles);
+  bpChk.addEventListener('change', () => setBoomParticles(bpChk.checked));
+  bpBtn.addEventListener('click', (e) => { e.stopPropagation(); setBoomParticles(!settings.boomParticles); });
+  const soundChk = document.getElementById('sound');
+  const muteBtn = document.getElementById('muteBtn');
+  // Sound on/off: remembered across visits; muting suspends all audio (engine, blasts, missiles)
+  function setSound(on) {
+    settings.sound = on;
+    soundChk.checked = on;
+    setIcon(muteBtn.querySelector('.ic'), on ? 'sound' : 'muted');
+    muteBtn.querySelector('.cap').textContent = on ? 'Sound' : 'Muted';
+    muteBtn.classList.toggle('off', !on);
+    try { localStorage.setItem('boomrun.muted', on ? '0' : '1'); } catch (e) { /* storage blocked */ }
+    if (on) { ensureAudio(); if (audio && audio.state === 'suspended') audio.resume(); }
+    else if (audio && audio.state === 'running') audio.suspend();
+  }
+  setSound(settings.sound);
+  soundChk.addEventListener('change', () => setSound(soundChk.checked));
+  muteBtn.addEventListener('click', (e) => { e.stopPropagation(); setSound(!settings.sound); });
+  // New terrain: reload with a fresh seed (the seed is in the URL, so a world can be shared or revisited)
+  const newWorld = () => { const u = new URL(location.href); u.searchParams.set('seed', String(1 + Math.floor(Math.random() * 999999))); location.href = u.toString(); };
+  document.getElementById('newWorldBtn').addEventListener('click', (e) => { e.stopPropagation(); newWorld(); });
+  window.addEventListener('keydown', (e) => { if ((e.key === 'n' || e.key === 'N') && !e.repeat && !(e.target instanceof HTMLInputElement)) newWorld(); });
+  // Night mode: rebuilds the sky and lighting, so it reloads the page (same terrain)
+  const nightBtn = document.getElementById('nightBtn');
+  setIcon(nightBtn.querySelector('.ic'), window.SKY.night ? 'moon' : 'sun');
+  nightBtn.querySelector('.cap').textContent = window.SKY.night ? 'Night' : 'Day';
+  const toggleNight = () => {
+    try { localStorage.setItem('boomrun.night', window.SKY.night ? '0' : '1'); } catch (e) { /* storage blocked */ }
+    const u = new URL(location.href); u.searchParams.delete('night'); u.searchParams.set('seed', String(window.TERRAIN.seed)); location.href = u.toString();
+  };
+  nightBtn.addEventListener('click', (e) => { e.stopPropagation(); toggleNight(); });
+  window.addEventListener('keydown', (e) => { if ((e.key === 'l' || e.key === 'L') && !e.repeat && !(e.target instanceof HTMLInputElement)) toggleNight(); });
+  // Cog: fans the settings out / folds them away
+  const fan = document.getElementById('fan'), cog = document.getElementById('cogBtn');
+  const setFan = (open) => { fan.classList.toggle('open', open); cog.setAttribute('aria-expanded', String(open)); };
+  cog.addEventListener('click', (e) => { e.stopPropagation(); setFan(!fan.classList.contains('open')); });
+  window.addEventListener('keydown', (e) => { if (e.key === 'Escape') setFan(false); });
+  fan.querySelectorAll('button').forEach((b) => b.addEventListener('pointerdown', (e) => e.stopPropagation()));
+
+  document.getElementById('detonateBtn').addEventListener('click', () => { ensureAudio(); randomDetonation(); });
+  document.getElementById('chainBtn').addEventListener('click', () => { ensureAudio(); chainReaction(); });
+  document.getElementById('clearBtn').addEventListener('click', clearScene);
+
+  window.addEventListener('resize', createTargets);
+  window.addEventListener('orientationchange', () => setTimeout(createTargets, 300));
+
+  // ---------------------------------------------------------------------------
+  // Main loop
+  // ---------------------------------------------------------------------------
+  const statsEl = document.getElementById('stats');
+  let last = performance.now();
+  let fpsAcc = 0, fpsFrames = 0;
+
+  function frame(now) {
+    const realDt = Math.min((now - last) / 1000, 1 / 20);
+    last = now;
+    const dt = realDt * settings.timeScale * (game.timeScale ? game.timeScale() : 1);   // jump-cam slow motion
+
+    fpsAcc += realDt; fpsFrames++;
+    if (fpsAcc >= 0.5) {
+      statsEl.textContent = `${Math.round(fpsFrames / fpsAcc)} fps · ${targets.w}×${targets.h} (${Math.round(dyn.scale * 100)}%) · GPU ${dyn.ema.toFixed(1)} ms`;
+      fpsAcc = 0; fpsFrames = 0;
+    }
+
+    shakeAmp *= Math.exp(-realDt * 5);
+    const c0 = performance.now();
+    updateScene(dt);
+    game.update(dt);
+    const c1 = performance.now();
+
+    // Unbounded world: terrain grids, smoke volume and terrain mesh follow the player
+    const f = game.focus();
+    recenterTerrain(f[0], f[1]);
+    recenterTracks(f[0], f[1]);
+    recenterWaves(f[0], f[1]);
+    const ff = game.fluidFocus ? game.fluidFocus() : f;
+    followFluid(ff[0], ff[1]);
+    const ms = 5.0;
+    meshCenter[0] = Math.round(f[0] / ms) * ms;
+    meshCenter[1] = Math.round(f[1] / ms) * ms;
+    updateCamera(settings.shake ? shakeAmp : 0, realDt);
+    const c2 = performance.now();
+    renderFrame(dt);
+    const c3 = performance.now();
+    // CPU timings (ms, smoothed) for profiling: game update, recentering, render encode
+    const cp = window.__cpu || (window.__cpu = { game: 0, recenter: 0, render: 0, max: 0 });
+    cp.game = cp.game * 0.95 + (c1 - c0) * 0.05; cp.recenter = cp.recenter * 0.95 + (c2 - c1) * 0.05;
+    cp.render = cp.render * 0.95 + (c3 - c2) * 0.05; cp.max = Math.max(cp.max * 0.995, c3 - c0);
+    dyn.frameMs = dyn.frameMs ? dyn.frameMs * 0.9 + realDt * 1000 * 0.1 : realDt * 1000;
+    // detect the display refresh (median frame interval over the first second)
+    if (!dyn.vsync) {
+      (dyn.iv || (dyn.iv = [])).push(realDt * 1000);
+      if (dyn.iv.length >= 60) { const v = dyn.iv.slice().sort((a, b) => a - b)[30]; dyn.vsync = v < 11 ? 1000 / 120 : v < 14 ? 1000 / 90 : 1000 / 60; }
+    }
+    adaptResolution(now);
+    requestAnimationFrame(frame);
+  }
+
+  createSim();
+  createTargets();
+
+  const game = window.createGame({
+    detonate: (x, z, power, preset, exact) => detonate(x, z, power, preset, exact),
+    clearScene,
+    heightAt: cpuHeightAt,
+    presets: PRESETS,
+    domainHalf: DOMAIN.width / 2,
+    mobile: MOBILE,
+    addRut, addSkid, spawnDust, detonateFar, addPrint, spawnTrail, setDents, setDentFrame, addTrailSeg,
+    waterAt: cpuWaterAt, addWaveDrop, spawnSplash, spawnSmoke, stampWater,
+    // glass shard: tiny glinting fleck, ballistic, settles on the ground
+    spawnGlass: (x, y, z, vx, vy, vz) => add(x, y, z, vx, vy, vz, 1.4 + Math.random() * 1.2, 0, 9, 0.012 + Math.random() * 0.01, 0, 0, 0, 0.3, 0),
+    // glowing streak point (boost light trails): fire-colored by temp, nearly weightless, short-lived
+    spawnStreak: (x, y, z, vx, vy, vz, life, size, temp) => add(x, y, z, vx, vy, vz, life, 0, KIND.spark, size, temp, 0, 1, 5, 0),
+    domainCenter,
+    carModel: carGLB.nodes,
+    carPrimitives: (mi) => carGLB.meshes[mi].map((p, pi) => ({ key: `car:${mi}:${pi}`, name: p.material.name, color: p.material.color })),
+    ensureAudio,
+    audio: () => audio,
+    rec: (name) => REC[name] || null,
+    soundOn: () => settings.sound,
+  });
+
+  cam.dist = 85; cam.pitch = 0.22; cam.target = [0, 8, 0];
+  updateCamera(0);
+  requestAnimationFrame(frame);
+})();

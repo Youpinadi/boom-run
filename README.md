@@ -1,0 +1,84 @@
+# Boom Run
+
+A WebGPU 4x4 stunt sandbox with real-time volumetric explosions. Drive an off-roader across an endless procedural landscape, hit ramps, pull flips and barrel rolls, and watch fireballs roll up into the sky around you, by day or under the moon.
+
+**Play it: https://youpinadi.github.io/boom-run/**
+
+It needs a browser with WebGPU: Chrome or Edge 113+, or Safari 26+. No dependencies and no build step.
+
+![Explosion at night](screenshots/night-explosion.jpg)
+
+![Explosions by day](screenshots/day-explosion.jpg)
+
+![Gameplay](screenshots/gameplay.jpg)
+
+## Controls
+
+| Key | Action |
+|---|---|
+| `W A S D` / arrows | Drive (Z/Q also work on AZERTY) |
+| `Shift` | Boost |
+| `Space` | Handbrake |
+| `F` / left click | Missiles (from a roof launcher) |
+| `R` | Put the car back on its wheels and repair it |
+| `L` | Day / night |
+| `N` | New terrain |
+| `M` | Sound on/off (muted by default) |
+| `G` | Explosion quality |
+| `K` | Screen shake on/off |
+| `P` | Explosion particles on/off |
+| Scroll | Camera distance |
+
+The ⚙ button in the top right holds the same settings. On touch screens, on-screen buttons replace the keys.
+
+## Features
+
+**Explosions**
+- 3D fluid simulation in WGSL compute shaders: advection, buoyancy, vorticity confinement, pressure projection, burning fuel and soot.
+- Rendered by volumetric ray-marching, with self-shadowing and fire glow.
+- Several explosion types: fireball, high explosive, thermobaric, airburst, cluster, napalm and mushroom cloud.
+- Explosions carve craters into the terrain, and the boom reaches you at the speed of sound.
+
+**Car**
+- Rigid-body physics with four raycast wheels: suspension, tire grip and slip, 4WD engine, handbrake drifts.
+- Hull collisions keep the body out of the ground, even upside down.
+- Damage: the body dents where it's hit, windows shatter, and parts tear off on each impact. When the car is wrecked, it comes apart.
+
+**Stunts**
+- Ramps, kickers, twisted ramps, quarter-pipes, banked curves, chained jumps and turbo pads.
+- Stunt scoring: flips, barrel rolls, spins, jump length and perfect landings, with a slow-motion replay for big jumps.
+
+**Rival**
+- A blue CPU car runs the same physics, roams near you, hunts ramps and does its own tricks.
+
+**World**
+- Endless seeded terrain with distinct regions (soil, red clay, salt flats, volcanic gravel, meadows), a winding road and puddles you can splash through.
+- Wind-blown grass and tumbleweeds in the desert.
+- A volumetric cloud sky that changes on every visit.
+- A night mode with a detailed moon, stars and headlights.
+
+**Dashboard**: rev counter, speedometer, boost and energy gauges.
+
+## Run locally
+
+```sh
+npm start        # or: python3 serve.py 8123
+```
+
+Then open http://localhost:8123. Add `?seed=1234` to the URL to pick a terrain, or `&night=1` for night mode.
+
+## Files
+
+- `index.html`, `style.css`: page, HUD and settings menu
+- `src/main.js`: WebGPU setup, render loop, explosions, audio
+- `src/game.js`: car physics, rival car, stunts, damage, camera
+- `src/shaders.js`: WGSL for terrain, sky, grass, particles, car, post-processing
+- `src/fluid.js`: fluid solver and volumetric ray-marcher
+- `src/dash.js`: SVG instrument cluster
+- `src/math.js`: matrix helpers
+
+## Credits
+
+- Car model: "SUV Luxury" from [Kenney's Car Kit](https://kenney.nl), CC0. See `assets/LICENSE-car.txt`.
+- Impact sounds: [Kenney's Impact Sounds](https://kenney.nl), CC0. See `assets/sfx/LICENSE-kenney-impact-sounds.txt`.
+- Crash, explosion and skid recordings: CC0 sounds from freesound.org. Authors and links are in `assets/sfx/rec/SOURCES.txt`.
