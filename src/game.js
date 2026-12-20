@@ -561,8 +561,21 @@ window.createGame = function createGame(api) {
     const lead = Math.min(12, Math.max(0, dot(car.vel, fw)) * (range / 40));
     const tx = car.pos[0] + fw[0] * (range + lead) + rt[0] * rand(-2, 2);
     const tz = car.pos[2] + fw[2] * (range + lead) + rt[2] * rand(-2, 2);
+    // Lock onto a nearby animal: the closest one within 90 m that isn't behind the car, preferring
+    // one no other missile is already chasing. Without one, it lands ahead of the car as before.
+    let pet = null, best = 1e9;
+    for (const p of pets) {
+      const dx = p.pos[0] - car.pos[0], dz = p.pos[2] - car.pos[2], d = Math.hypot(dx, dz);
+      if (d > 90 || d < 6) continue;
+      const ahead = (dx * fw[0] + dz * fw[2]) / d;
+      if (ahead < -0.25) continue;
+      const taken = state.missiles.some((m) => m.pet === p);
+      const score = d * (1.6 - ahead * 0.6) + (taken ? 60 : 0);
+      if (score < best) { best = score; pet = p; }
+    }
     const vel = add(add(add(car.vel, scale(up, 7.5)), scale(f, 7)), scale(right, side * 1.0));
-    state.missiles.push({ pos, core: pos.slice(), vel, dir: norm(vel), t: 0, target: [tx, api.heightAt(tx, tz), tz],
+    const target = pet ? pet.pos.slice() : [tx, api.heightAt(tx, tz), tz];
+    state.missiles.push({ pos, core: pos.slice(), vel, dir: norm(vel), t: 0, target, pet,
       seed: Math.random() * 6.283, spin: side, trail: 0, motor: false });
     whoosh();
   }
@@ -575,13 +588,21 @@ window.createGame = function createGame(api) {
       m.motor = m.t > 0.2;
       const sp = len(m.vel);
       let dir = sp > 0.01 ? scale(m.vel, 1 / sp) : [0, 1, 0];
+      if (m.pet) {
+        if (!pets.includes(m.pet)) m.pet = null;          // it wandered off and despawned: keep the last fix
+        else {
+          // home on the animal, leading it by its velocity over the remaining flight time
+          const p = m.pet.pos, tFly = len(sub(p, m.core)) / Math.max(20, len(m.vel));
+          m.target = [p[0] + m.pet.vel[0] * tFly, p[1], p[2] + m.pet.vel[2] * tFly];
+        }
+      }
       const to = sub(m.target, m.core);
       const dist = len(to);
       if (m.motor) {
         // Guidance of the path's center: loft above the target while far, then dive
         const loft = Math.min(18, dist * 0.3) * (dist > 14 ? 1 : 0);
         const want = norm(add(to, [0, loft, 0]));
-        const turn = Math.min(1, (m.t < 0.6 ? 2.2 : 4.2) * dt);
+        const turn = Math.min(1, (m.t < 0.6 ? 2.2 : m.pet ? 5.5 : 4.2) * dt);
         dir = norm(add(dir, scale(sub(want, dir), turn)));
         m.vel = scale(dir, Math.min(48, sp + 40 * dt));
       }
@@ -611,7 +632,8 @@ window.createGame = function createGame(api) {
       }
 
       const ground = api.heightAt(m.pos[0], m.pos[2]);
-      if (m.pos[1] <= ground + 0.15 || m.t > 6) {
+      const hitPet = m.pet && m.motor && len(sub(m.pos, m.pet.pos)) < 1.4 * (m.pet.s || 1);
+      if (hitPet || m.pos[1] <= ground + 0.15 || m.t > 6) {
         state.missiles.splice(i, 1);
         missileImpact(m.pos[0], Math.max(m.pos[1], ground), m.pos[2]);
       }
@@ -636,6 +658,8 @@ window.createGame = function createGame(api) {
       explodeBomb({ x, z, radius: api.presets.highExplosive.radius * Math.cbrt(power), power, preset: 'highExplosive' });
     } else {
       api.detonateFar(x, z, 0.35);
+      petBlast(x, z, 1);                     // the distant-blast path doesn't go through api.detonate
+      aiBlast(x, z, 1);
     }
   }
 
@@ -1667,7 +1691,7 @@ window.createGame = function createGame(api) {
     const rk = hashI(k, 6047);
     let K = { L: 15, W: 6, LW: 10, D: 18, Ld: 30, type: 'kicker' };
     if (rk >= 0.25 && rk < 0.45) K = { L: 22, W: 7, LW: 12, D: 28, Ld: 40, type: 'big' };
-    if (rk >= 0.45 || k === 1 || k === -1) K = { L: 16, W: 9, LW: 15, D: 20, Ld: 32, type: 'twisted' };
+    if (rk >= 0.45 || k === 1 || k === -1) K = { L: 17, W: 9.5, LW: 15, D: 20, Ld: 32, type: 'twisted' };
     if (k === 0) K = { L: 22, W: 7, LW: 12, D: 28, Ld: 40, type: 'big' };
     K.LT = K.L;
     K.KT = K.L + K.D + K.Ld;

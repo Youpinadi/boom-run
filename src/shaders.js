@@ -394,7 +394,7 @@ fn bigRamp(xz: vec2f) -> Ramp {
     var K = Kit(12.0, 3.4, 6.0, 0.36, 0.0, 12.0, 1.0, 0.0, 24.0, 9.0);                     // kicker table
     if (kind == 2) { K = Kit(16.0, 4.6, 7.0, 0.32, 0.0, 14.0, 1.0, 0.0, 24.0, 11.0); }    // big air
     if (kind == 3) { K = Kit(14.0, 4.0, 7.0, 0.34, 0.0, 8.0, 1.0, 0.0, 30.0, 10.0); }      // step-down
-    if (kind == 6) { K = Kit(15.0, 3.8, 9.0, 0.34, select(-0.68, 0.68, hashI(ci + vec2i(77, 3)) < 0.5), 12.0, 1.0, 0.0, 24.0, 13.0); }   // twisted
+    if (kind == 6) { K = Kit(16.0, 4.2, 9.5, 0.34, select(-0.95, 0.95, hashI(ci + vec2i(77, 3)) < 0.5), 12.0, 1.0, 0.0, 24.0, 13.0); }   // twisted
     return jumpKit(u + kitLen(K) * 0.5, v, K);
   }
   if (kind == 4) {
@@ -483,7 +483,7 @@ fn jumpKit(u: f32, v: f32, K: Kit) -> Ramp {
   let Hh = S * (K.L - Lt * 0.5);
   if (u < K.L) {
     if (u < Lt) { h = S * u * u / (2.0 * Lt); } else { h = S * Lt * 0.5 + S * (u - Lt); }
-    let tw = clamp(K.tw, -0.75, 0.75);
+    let tw = clamp(K.tw, -1.05, 1.05);
     let t = u / K.L;
     // the bank builds up mostly in the last part of the face (t^3), so the car leaves the lip with a
     // clean roll rate instead of being tipped off the side early on
@@ -491,7 +491,7 @@ fn jumpKit(u: f32, v: f32, K: Kit) -> Ramp {
   } else if (u < K.L + K.gap) {
     h = Hh * (1.0 - 0.14 * (u - K.L) / K.gap);
     // carry the twist past the lip and ease it out over the table: no cliff edge along the lip
-    let tw = clamp(K.tw, -0.75, 0.75);
+    let tw = clamp(K.tw, -1.05, 1.05);
     if (tw != 0.0) { h += clamp(v, -K.W * 0.5, K.W * 0.5) * tan(tw) * (1.0 - smoothstep(0.0, 9.0, u - K.L)); }
   } else {
     let t = (u - K.L - K.gap) / K.Ld;
@@ -511,7 +511,7 @@ fn roadKit(k: i32) -> Kit {
   var K = Kit(15.0, 4.2, 6.0, 0.36, 0.0, 18.0, 1.0, 0.0, 30.0, 10.0);               // kicker table
   if (rk >= 0.25 && rk < 0.45) { K = Kit(22.0, 6.2, 7.0, 0.31, 0.0, 28.0, 1.0, 0.0, 40.0, 12.0); }   // big air
   if (rk >= 0.45 || k == 1 || k == -1) {
-    K = Kit(16.0, 4.2, 9.0, 0.34, select(-0.68, 0.68, hashI(vec2i(k, 6067)) < 0.5), 20.0, 1.0, 0.0, 32.0, 15.0);   // twisted
+    K = Kit(17.0, 4.6, 9.5, 0.34, select(-0.95, 0.95, hashI(vec2i(k, 6067)) < 0.5), 20.0, 1.0, 0.0, 32.0, 15.0);   // twisted
   }
   if (k == 0) { K = Kit(22.0, 6.2, 7.0, 0.31, 0.0, 28.0, 1.0, 0.0, 40.0, 12.0); }   // a big one just ahead of the start
   return K;
