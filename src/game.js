@@ -1533,16 +1533,17 @@ window.createGame = function createGame(api) {
     const wx = x + TOFF[0] * 0.7 + (gnoise(x * 0.005 + 3, z * 0.005 + 7) - 0.5) * 150 + (gnoise(x * 0.02 + 5, z * 0.02 + 1) - 0.5) * 30;
     const wz = z + TOFF[1] * 0.7 + (gnoise(x * 0.005 + 11, z * 0.005 + 2) - 0.5) * 150 + (gnoise(x * 0.02 + 2, z * 0.02 + 9) - 0.5) * 30;
     const gx = wx / 320, gz = wz / 320, cx = Math.floor(gx), cz = Math.floor(gz);
-    let d1 = 9, d2 = 9, c1 = null, c2 = null;
+    // soft Voronoi, same weights as the shader's biome()
+    const ds = []; let d1 = 99;
     for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) {
       const ax = cx + i, az = cz + j;
       const d = Math.hypot(gx - ax - hashI(ax + 401, az + 17), gz - az - hashI(ax + 23, az + 409));
-      if (d < d1) { d2 = d1; c2 = c1; d1 = d; c1 = [ax, az]; } else if (d < d2) { d2 = d; c2 = [ax, az]; }
+      ds.push([d, ax, az]); d1 = Math.min(d1, d);
     }
-    const dry = (c) => { const t = biomeType(c[0], c[1]); return t === 1 || t === 2 ? 1 : 0; };
-    const k = 0.5 + 0.5 * sstep(0, 18, (d2 - d1) * 160);
+    let acc = 0, ws = 0;
+    for (const [d, ax, az] of ds) { const wt = Math.exp(-(d - d1) * 160 / 14); const t = biomeType(ax, az); acc += (t === 1 || t === 2 ? 1 : 0) * wt; ws += wt; }
     const road = sstep(ROAD_HW + 2, ROAD_HW + 14, Math.abs(roadSD(x, z)));
-    const bio = (dry(c1) * k + dry(c2) * (1 - k)) * (0.35 + 0.65 * road);
+    const bio = acc / ws * (0.35 + 0.65 * road);
     const sand = sstep(0.48, 0.72, fbm(x * 0.018 + 40, z * 0.018 + 2, 4));
     return Math.min(1, Math.max(bio, sand));
   }
@@ -3451,7 +3452,7 @@ window.createGame = function createGame(api) {
 
   // No start screen: drop straight into the game once the engine is set up
   setTimeout(start, 0);
-  window.__boomCar = { loopAt, pets, petBlast, rampInfo, ai, aiCar, aiWheels, AIN, car, wheels, HULL, state, dents, dentFromWorld, api, placeCar, instances: () => instances(), desertAt, weeds, wreckCar };   // debug handle (console inspection)
+  window.__boomCar = { roadSD, loopAt, pets, petBlast, rampInfo, ai, aiCar, aiWheels, AIN, car, wheels, HULL, state, dents, dentFromWorld, api, placeCar, instances: () => instances(), desertAt, weeds, wreckCar };   // debug handle (console inspection)
 
   return {
     update,

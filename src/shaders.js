@@ -206,21 +206,30 @@ fn biome(xz: vec2f) -> vec4f {
         + (vec2f(gnoise(xz * 0.07 + vec2f(8.0, 3.0)), gnoise(xz * 0.07 + vec2f(1.0, 6.0))) - 0.5) * 14.0;
   let g = w / BIOME_CELL;
   let c = floor(g);
-  var d1 = 9.0; var d2 = 9.0; var c1 = vec2i(0); var c2 = vec2i(0);
+  // soft Voronoi: every neighbouring region weighs in by how far it is behind the nearest one, so
+  // the blend never jumps when the second-nearest region changes (no straight seams near corners)
+  var ds: array<f32, 9>;
+  var d1 = 99.0;
   for (var j = -1; j <= 1; j++) {
     for (var i = -1; i <= 1; i++) {
       let cc = vec2i(c) + vec2i(i, j);
       let o = vec2f(hashI(cc + vec2i(401, 17)), hashI(cc + vec2i(23, 409)));
       let d = length(g - vec2f(cc) - o);
-      if (d < d1) { d2 = d1; c2 = c1; d1 = d; c1 = cc; } else if (d < d2) { d2 = d; c2 = cc; }
+      ds[(j + 1) * 3 + i + 1] = d;
+      d1 = min(d1, d);
     }
   }
-  let pick = fn_biomeType(c1);
-  let other = fn_biomeType(c2);
-  let edge = (d2 - d1) * BIOME_CELL * 0.5;                        // meters to the border
-  let k = 0.5 + 0.5 * smoothstep(0.0, 45.0, edge);
+  var acc = vec4f(0.0); var ws = 0.0;
+  for (var j = -1; j <= 1; j++) {
+    for (var i = -1; i <= 1; i++) {
+      let e = (ds[(j + 1) * 3 + i + 1] - d1) * BIOME_CELL * 0.5;  // meters behind the nearest border
+      let wt = exp(-e / 14.0);
+      acc += biomeOneHot(fn_biomeType(vec2i(c) + vec2i(i, j))) * wt;
+      ws += wt;
+    }
+  }
   let road = smoothstep(ROAD_HW + 2.0, ROAD_HW + 14.0, abs(roadSD(xz)));
-  return (biomeOneHot(pick) * k + biomeOneHot(other) * (1.0 - k)) * mix(0.35, 1.0, road);
+  return acc / ws * mix(0.35, 1.0, road);
 }
 // Desert (0..1): red clay, salt flats and sand drifts. No puddles, no grass, a few tumbleweeds.
 fn sandAt(xz: vec2f) -> f32 { return smoothstep(0.48, 0.72, fbm(xz * 0.018 + vec2f(40.0, 2.0), 4)); }
@@ -2019,10 +2028,19 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   let ndc = clip.xy / clip.w;
   if (abs(ndc.x) > 1.15 || abs(ndc.y) > 1.2) { return; }
   let N = terrainNormal(xz, 0.35);
-  let gc = grassCover(xz, 1.0 - N.y, 4);
+  var gc = grassCover(xz, 1.0 - N.y, 4);
+  // Puddles: open water in the middle, reeds standing in the shallows and a lush ring on the bank
+  let wd = waterLevelAt(xz) - y;
+  if (wd > 0.12) { return; }
+  var bank = 0.0;
+  if (wd > -0.5 || waterLevelAt(xz + vec2f(1.8, 0.0)) > y - 0.05 || waterLevelAt(xz - vec2f(1.8, 0.0)) > y - 0.05
+      || waterLevelAt(xz + vec2f(0.0, 1.8)) > y - 0.05 || waterLevelAt(xz - vec2f(0.0, 1.8)) > y - 0.05) { bank = 1.0; }
+  bank *= smoothstep(ROAD_HW + 1.0, ROAD_HW + 3.0, abs(roadSD(xz)));   // not on the asphalt
+  gc = max(gc, vec2f(0.85 * bank, 0.8 * bank));
+  let reed = smoothstep(-0.03, 0.03, wd);                             // blade rooted under water
   let r4 = hashI(ci + vec2i(33, 71));
-  if (r4 > smoothstep(0.02, 0.16, gc.x)) { return; }   // full density inside a patch, thinning only at its edge
-  if (rampAt(xz).mask > 0.0 || craterDelta(xz) < -0.07 || waterLevelAt(xz) > y - 0.01) { return; }
+  if (r4 > smoothstep(0.02, 0.16, gc.x) * (1.0 - 0.45 * reed)) { return; }   // full density inside a patch, thinning only at its edge
+  if (rampAt(xz).mask > 0.0 || craterDelta(xz) < -0.07) { return; }
   var burn = 0.0;
   let sc = i32(G.params.w);
   for (var i = 0; i < 16; i++) {
@@ -2050,6 +2068,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   var hgt = (0.18 + 0.34 * r5 * r5) * mix(0.6, 1.2, gc.y) * (0.5 + 0.5 * smoothstep(0.0, 0.5, gc.x)) * (0.7 + 0.6 * clump)
           * mix(0.75, 1.45, tallN) * stalk;
   let width = 0.042 / sqrt(keep) * (0.8 + 0.4 * r1);
+  hgt = mix(hgt, max(hgt, 0.45 + 0.5 * r5) + max(wd, 0.0), reed);   // reeds poke well above the water
   hgt *= 1.0 - smoothstep(R - 14.0, R - 1.0, dc);   // grow in smoothly at the edge instead of popping
   let idx = atomicAdd(&args[1], 1u);
   if (idx >= GRASS_MAX) { return; }
