@@ -1612,6 +1612,9 @@ const OUTER_HALF = 2600.0;   // meters to the mesh edge
 struct VO {
   @builtin(position) pos: vec4f,
   @location(0) world: vec3f,
+  // large-scale terms computed per vertex instead of per pixel (they vary over tens of metres):
+  @location(1) biomeV: vec4f,      // surface region weights
+  @location(2) bigV: vec4f,        // x: cloud shadow from the sky, y: sand mask, z: dark-soil mask, w: rock-mask noise
 };
 
 // Dense near the blast site, geometrically sparser towards the horizon (one continuous mesh, no cracks)
@@ -1664,6 +1667,13 @@ fn warpSpacing(u: f32) -> f32 {
   var o: VO;
   o.pos = G.viewProj * vec4f(w, 1.0);
   o.world = w;
+  let vd = length(w - G.camPos);
+  let o4 = select(select(2, 3, vd < 220.0), 4, vd < 70.0);
+  o.biomeV = biome(xz);
+  o.bigV = vec4f(skyCloudShadow(w),
+                 smoothstep(0.48, 0.72, fbm(xz * 0.018 + vec2f(40.0, 2.0), o4)),
+                 smoothstep(0.5, 0.75, fbm(xz * 0.05 + vec2f(7.0, 70.0), o4)),
+                 (fbm(xz * 0.03, select(2, 3, vd < 150.0)) - 0.5) * 0.25);
   return o;
 }
 
@@ -1732,14 +1742,14 @@ fn pebbles(xz: vec2f, cellSize: f32) -> f32 {
   // fewer octaves further away: the fine ones are sub-pixel there anyway
   let o4 = select(select(2, 3, dist < 220.0), 4, dist < 70.0);
   let o5 = select(select(2, 3, dist < 220.0), 5, dist < 70.0);
-  let mSand = smoothstep(0.48, 0.72, fbm(xz * 0.018 + vec2f(40.0, 2.0), o4));
-  let mDark = smoothstep(0.5, 0.75, fbm(xz * 0.05 + vec2f(7.0, 70.0), o4));
-  let bm = biome(xz);
+  let mSand = in.bigV.y;
+  let mDark = in.bigV.z;
+  let bm = in.biomeV;
   let gcov = grassCoverB(xz, slope, o5, mSand, bm);
   // same curve as the blade density in grassBuild (full blades from ~0.16 cover), so wherever grass
   // grows the ground under it is grassy soil too: patches sit on their own footprint, also in the desert
   let mGrass = smoothstep(0.0, 0.16, gcov.x);
-  let mRock = smoothstep(0.18, 0.4, slope + (fbm(xz * 0.03, select(2, 3, dist < 150.0)) - 0.5) * 0.25);
+  let mRock = smoothstep(0.18, 0.4, slope + in.bigV.w);
 
   var albedo = mix(soil, soilDark, mDark * 0.7);
   albedo = mix(albedo, sand, mSand);
@@ -1989,7 +1999,7 @@ fn pebbles(xz: vec2f, cellSize: f32) -> f32 {
 
   // Lighting: sun (with smoke shadows), sky ambient, explosion light
   let ao = mix(1.0, 0.75, saturate(-h * 0.25)) * (1.0 - peb * 0.15);
-  var light = G.sky1.xyz * max(dot(N, sunDir()), 0.0) * cloudShadow(p) * skyCloudShadow(p) * printSun + G.sky2.xyz * (0.55 + 0.45 * N.y) * ao;
+  var light = G.sky1.xyz * max(dot(N, sunDir()), 0.0) * cloudShadow(p) * in.bigV.x * printSun + G.sky2.xyz * (0.55 + 0.45 * N.y) * ao;
   light += explosionLight(p, N, 0.0);
   // turbo pad: just road paint, worn chevrons pointing at the ramp with an edge line
   let pad = padAt(xz);
@@ -2029,7 +2039,7 @@ fn pebbles(xz: vec2f, cellSize: f32) -> f32 {
     let film = smoothstep(0.35, 0.8, gnoise(xz * 1.3 + vec2f(t * 0.02, 0.0)) * 0.7 + gnoise(xz * 5.0) * 0.3);
     let fres = (0.02 + 0.98 * pow(1.0 - saturate(dot(Nw, V)), 5.0)) * 0.5 * (1.0 - 0.75 * film);
     let R = reflect(-V, Nw);
-    let sunVis = cloudShadow(p) * skyCloudShadow(p);
+    let sunVis = cloudShadow(p) * in.bigV.x;
     var refl = mix(G.sky3.xyz * 0.8, G.sky4.xyz * 0.95, pow(saturate(R.y), 0.5));
     // reflected clouds: where the reflected ray meets the cloud layer
     if (R.y > 0.04) {

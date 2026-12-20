@@ -1363,19 +1363,23 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
 
   // Dynamic resolution: fraction of the quality preset's pixel density, driven by measured GPU frame time
   const dyn = { scale: 1, gpuMs: 0, ema: 0, lastChange: 0, goodFor: 0, pending: false };
+  const targetCache = new Map();
   function createTargets() {
     const res = QUALITY[settings.quality].res * dyn.scale;
     const w = Math.max(1, Math.floor(window.innerWidth * res));
     const h = Math.max(1, Math.floor(window.innerHeight * res));
-    canvas.width = w;
-    canvas.height = h;
-
-    if (targets) {
-      targets.hdr.destroy();
-      targets.depth.destroy();
-      targets.bloom.forEach((t) => t.destroy());
-      targets.vol.destroy();
-      targets.volFront.destroy();
+    if (canvas.width !== w) canvas.width = w;
+    if (canvas.height !== h) canvas.height = h;
+    // Render targets are kept per size, so the dynamic resolution can step back and forth without
+    // allocating textures mid-game (that allocation was a visible hitch)
+    const vsK = fluidQ().volScale;
+    const key = w + 'x' + h + 'x' + vsK;
+    const hit = targetCache.get(key);
+    if (hit) { targetCache.delete(key); targetCache.set(key, hit); targets = hit; return; }
+    while (targetCache.size >= 5) {
+      const [k0, old] = targetCache.entries().next().value;
+      targetCache.delete(k0);
+      old.hdr.destroy(); old.depth.destroy(); old.bloom.forEach((t) => t.destroy()); old.vol.destroy(); old.volFront.destroy();
     }
     const usage = GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING;
     const hdr = device.createTexture({ size: [w, h], format: HDR_FORMAT, usage });
@@ -1426,6 +1430,7 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
         ],
       }),
     };
+    targetCache.set(key, targets);
   }
 
   // ---------------------------------------------------------------------------
@@ -2125,19 +2130,21 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
   }
   // Keep GPU time under ~14 ms (60 fps with margin); climb back to full sharpness when there's headroom
   function adaptResolution(now) {
-    if (window.__noDynRes || !dyn.ema || now - dyn.lastChange < 900) return;
+    if (window.__noDynRes || !dyn.ema || now - dyn.lastChange < 350) return;
     // Budget follows the display: ~7 ms on a 120 Hz ProMotion screen, ~14 ms at 60 Hz
     const vsync = dyn.vsync || 16.7;
     const budget = vsync * 0.85;
     let next = dyn.scale;
     // Lower resolution before frames get dropped: as soon as the GPU runs over budget
-    if (dyn.ema > budget * 1.1 && dyn.frameMs > vsync * 1.05 && dyn.scale > 0.55) {
-      next = Math.max(0.55, dyn.scale * Math.sqrt(budget * 0.9 / dyn.ema));
+    // Step down early (GPU near the budget, before any frame is missed) and in small steps, so the
+    // change is barely visible; step up slowly once there's been clear headroom for a while
+    if (dyn.ema > budget && dyn.scale > 0.55) {
+      next = Math.max(0.55, dyn.scale * Math.max(0.85, Math.sqrt(budget * 0.88 / dyn.ema)));
       dyn.goodFor = 0;
-    } else if (dyn.ema < budget * 0.65 && dyn.scale < 1.2) {
+    } else if (dyn.ema < budget * 0.6 && dyn.scale < 1.2) {
       // plenty of headroom for a while: sharpen (up to 1.2x the preset, e.g. 1.5x on Retina)
       dyn.goodFor += now - (dyn.lastCheck || now);
-      if (dyn.goodFor > 2000) next = Math.min(1.2, dyn.scale + 0.1);
+      if (dyn.goodFor > 2500) next = Math.min(1.2, dyn.scale + 0.05);
     } else dyn.goodFor = 0;
     dyn.lastCheck = now;
     next = Math.round(next * 20) / 20;
