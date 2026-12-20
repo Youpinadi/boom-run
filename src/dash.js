@@ -2,7 +2,7 @@
 // and warning lights. Built once; update() only moves needles and toggles lights.
 (() => {
   const NS = 'http://www.w3.org/2000/svg';
-  const W = 320, H = 246, PAD = 22;   // one centred dial   // ~100 between the two dials   // dials end on the bottom edge   // same gap all round the dials
+  const W = 320, H = 232, PAD = 22;   // one centred dial; the rim ends sit on the bottom edge   // ~100 between the two dials   // dials end on the bottom edge   // same gap all round the dials
   const el = (tag, attrs, parent) => {
     const e = document.createElementNS(NS, tag);
     for (const k in attrs) e.setAttribute(k, attrs[k]);
@@ -85,7 +85,7 @@
     const r = 132 - 50;
     el('path', { d: arc(CX, CY, r, a0, a1), fill: 'none', stroke: 'rgba(140,170,220,0.16)', 'stroke-width': 5, 'stroke-linecap': 'round' }, svg);
     const fillP = el('path', { d: arc(CX, CY, r, a0, a0 + Math.sign(a1 - a0) * 0.1), fill: 'none', stroke: '#6fb8ff', 'stroke-width': 5, 'stroke-linecap': 'round' }, svg);
-    const t = el('text', { x: lx, y: CY + 22, 'text-anchor': 'middle', fill: '#8fa3c8', 'font-size': 9, 'letter-spacing': 1.6, 'font-family': 'system-ui', 'font-weight': 600 }, svg);
+    const t = el('text', { x: lx, y: CY + 12, 'text-anchor': 'middle', fill: '#8fa3c8', 'font-size': 9, 'letter-spacing': 1.6, 'font-family': 'system-ui', 'font-weight': 600 }, svg);
     t.textContent = label;
     let cur = -1;
     return { set: (v, color) => { v = Math.min(1, Math.max(0, v));
@@ -96,7 +96,7 @@
   const energyBar = level(112, 8, 'ENERGY', CX + 50);    // fills upward from the lower right
 
   // Gear and odometer LCDs side by side under the needle pivot
-  const lcdY = CY + 52;
+  const lcdY = CY + 42;
   el('rect', { x: CX - 78, y: lcdY, width: 40, height: 28, rx: 4, fill: 'rgba(20,60,140,0.45)', stroke: 'rgba(120,175,255,0.5)', 'stroke-width': 0.8 }, svg);
   const gearT = el('text', { x: CX - 58, y: lcdY + 21, 'text-anchor': 'middle', fill: '#bfe0ff', 'font-size': 18, 'font-family': 'ui-monospace, monospace' }, svg);
   el('rect', { x: CX - 32, y: lcdY, width: 104, height: 28, rx: 4, fill: 'rgba(20,60,140,0.45)', stroke: 'rgba(120,175,255,0.5)', 'stroke-width': 0.8 }, svg);
@@ -110,7 +110,7 @@
     draw(g, x, y, color);
     lights[key] = { g, on: false };
   };
-  const LY = CY + 38;
+  const LY = CY + 27;
   lamp('hand', CX - 56, LY, '#ff3b2a', (g, x, y, c) => {
     el('circle', { cx: x, cy: y, r: 8, fill: 'none', stroke: c, 'stroke-width': 2 }, g);
     const t = el('text', { x, y: y + 4, 'text-anchor': 'middle', fill: c, 'font-size': 11, 'font-weight': 800, 'font-family': 'system-ui' }, g); t.textContent = '!';
