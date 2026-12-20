@@ -654,13 +654,10 @@ window.createGame = function createGame(api) {
     const c = api.domainCenter();
     const inside = Math.max(Math.abs(x - c[0]), Math.abs(z - c[1])) < api.domainHalf - 10;
     const power = 0.5;
-    if (inside) {
-      explodeBomb({ x, z, radius: api.presets.highExplosive.radius * Math.cbrt(power), power, preset: 'highExplosive' });
-    } else {
-      api.detonateFar(x, z, 0.35);
-      petBlast(x, z, 1);                     // the distant-blast path doesn't go through api.detonate
-      aiBlast(x, z, 1);
-    }
+    // Outside the smoke volume (far ahead, or during a slow-mo replay that pins the volume on the
+    // stunt): move the volume to the impact for a few seconds so it still gets a real explosion
+    if (!inside) blastFocus = { focus: [x, z], t: 3 };
+    explodeBomb({ x, z, radius: api.presets.highExplosive.radius * Math.cbrt(power), power, preset: 'highExplosive' });
   }
 
   function whoosh() {
@@ -3096,7 +3093,7 @@ window.createGame = function createGame(api) {
   // Jump cam: on a big jump, slow motion + a fixed low trackside camera that follows the car through
   // the air, with an explosion going off behind it. Back to the chase cam on landing.
   // ---------------------------------------------------------------------------
-  let cine = null, cineCooldown = 0, timeK = 1, fluidHold = null;
+  let cine = null, cineCooldown = 0, timeK = 1, fluidHold = null, blastFocus = null;
   const bars = document.createElement('div');
   bars.id = 'cineBars';
   bars.innerHTML = '<div></div><div></div><span>REPLAY</span>';
@@ -3165,6 +3162,7 @@ window.createGame = function createGame(api) {
   function updateCine(realDt) {
     cineCooldown = Math.max(0, cineCooldown - realDt);
     if (fluidHold && (fluidHold.t -= realDt) <= 0) fluidHold = null;
+    if (blastFocus && (blastFocus.t -= realDt) <= 0) blastFocus = null;
     if (!cine && car.air && state.mode === 'playing' && cineCooldown <= 0 && car.air.t > 0.12 && car.air.t < 0.6) {
       const { tRem } = predictAir();
       const sp = Math.hypot(car.vel[0], car.vel[2]);
@@ -3496,7 +3494,7 @@ window.createGame = function createGame(api) {
     fillUniforms,
     focus: () => [car.pos[0], car.pos[2]],
     // Smoke volume sits ahead of the car: that's where missiles land and where you look
-    fluidFocus: () => (cine ? cine.focus : fluidHold ? fluidHold.focus : state.mode === 'playing' ? [car.pos[0] + car.heading[0] * 24, car.pos[2] + car.heading[2] * 24] : [car.pos[0], car.pos[2]]),
+    fluidFocus: () => (blastFocus ? blastFocus.focus : cine ? cine.focus : fluidHold ? fluidHold.focus : state.mode === 'playing' ? [car.pos[0] + car.heading[0] * 24, car.pos[2] + car.heading[2] * 24] : [car.pos[0], car.pos[2]]),
     get active() { return state.mode !== 'menu'; },
   };
 };
