@@ -471,35 +471,54 @@ struct VolOut { @location(0) color: vec4f, @location(1) front: vec4f };
     let np = (p + noiseDrift) * 0.075;
     let n1 = textureSampleLevel(noise3, rsamp, np, 0.0).r;
     let n2 = textureSampleLevel(noise3, rsamp, np * 2.7 + vec3f(0.31, 0.17, 0.53), 0.0).g;
-    let nz = n1 * 0.68 + n2 * 0.32;
+    var nz = n1 * 0.68 + n2 * 0.32;
+    // a finer octave close to the camera: crisp cauliflower billows instead of soft blobs
+    let nearDetail = 1.0 - smoothstep(25.0, 70.0, t);
+    if (nearDetail > 0.0) {
+      let n3 = textureSampleLevel(noise3, rsamp, np * 7.3 + vec3f(0.71, 0.43, 0.29), 0.0).r;
+      nz = mix(nz, nz * 0.82 + n3 * 0.18, nearDetail);
+    }
     // Level-set style remap: noise + coverage above a threshold -> crisp billow surfaces
     let cover = saturate(rawD * 1.6);
     let shapeN = saturate((nz + cover - 0.95) * 4.0);
     // gas right against the lens is thinned out: driving through a fireball no longer fills the view
     let nearF = smoothstep(1.0, 11.0, t);
-    let dens = shapeN * saturate(rawD * 3.0) * 1.3 * nearF;
+    // fade out against the walls of the simulation box with a ragged edge: no flat-topped, boxy fireballs
+    let e3 = min(uvw, 1.0 - uvw);
+    let edgeD = min(min(e3.x, e3.z), e3.y * 0.7) + (nz - 0.5) * 0.06;
+    let boxF = smoothstep(0.0, 0.09, edgeD);
+    let dens = shapeN * saturate(rawD * 3.0) * 1.3 * nearF * boxF;
     let sigma = dens * EXT;
 
     // Emission: incandescent gas/soot, hot pockets modulated by the detail noise
     let te = temp * mix(0.55, 1.35, nz);
     let x = saturate(te * 0.5);
-    let emis = fireColor(x) * (x * x * x * x) * 38.0 * saturate(0.25 + dens * 3.0) * nearF;
+    // fire shows through the folds: brighter in the noise valleys, dimmer on the billow tops
+    let fold = mix(1.35, 0.7, smoothstep(0.35, 0.8, nz));
+    let emis = fireColor(x) * (x * x * x * x) * 38.0 * fold * saturate(0.25 + dens * 3.0) * nearF * boxF;
 
     // Lighting from the low-res field: sun shadow march, ambient occlusion, fire glow
     let od = low.b;                 // precomputed toward the sun in the low-res pass
     let L_DIR = sunDir();
     // Beer-Lambert sun transmittance + "powder" darkening at the edges of dense cores
-    let sunT = exp(-od * EXT * 0.9);
+    // multiple scattering approximation: light keeps leaking through thick smoke (softer, less flat)
+    let sunT = exp(-od * EXT * 0.9) + 0.18 * exp(-od * EXT * 0.25);
     let powder = 1.0 - exp(-dens * 4.0);
     let cosT = dot(rd, L_DIR);
-    let phase = 0.6 + 0.8 * pow(saturate(cosT), 4.0);
+    // two-lobe phase: strong forward scatter (bright silver rim when backlit) plus soft back scatter
+    let gF = 0.75; let gB = -0.25;
+    let hgF = (1.0 - gF * gF) / pow(1.0 + gF * gF - 2.0 * gF * cosT, 1.5);
+    let hgB = (1.0 - gB * gB) / pow(1.0 + gB * gB - 2.0 * gB * cosT, 1.5);
+    let phase = 0.55 + 0.18 * hgF + 0.45 * hgB;
     let ao = exp(-low.r * 2.5);
     let glowT = low.g;
     let glow = fireColor(saturate(glowT * 0.45)) * glowT * glowT * 1.6;
     let pointL = explosionLightSoft(p, -rd) * ao * 0.5;
 
     let dustFrac = (s.a * 0.5) / max(rawD, 1e-4);
-    let albedo = mix(vec3f(0.36, 0.34, 0.33), vec3f(0.55, 0.46, 0.36), dustFrac);
+    // soot is darker and slightly blue-grey, with uneven patches; dust is warm and bright
+    let soot = mix(vec3f(0.09, 0.088, 0.09), vec3f(0.26, 0.245, 0.23), nz);
+    let albedo = mix(soot, vec3f(0.55, 0.46, 0.36), dustFrac);
     let ambient = AMBIENT * (0.35 + 0.65 * ao) * (0.6 + 0.4 * uvw.y);
     let scat = albedo * (SUN_COLOR * sunT * phase * mix(0.6, 1.0, powder) + ambient + glow + pointL);
 
