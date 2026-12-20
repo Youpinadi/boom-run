@@ -48,8 +48,9 @@
   if (QS.has('night')) NIGHT = QS.get('night') === '1';
   SKY.night = NIGHT;
   if (NIGHT) {
-    const mEl = R(0.42, 0.62);
-    SKY.sun = [Math.cos(sunAz) * Math.cos(mEl), Math.sin(mEl), Math.sin(sunAz) * Math.cos(mEl)];
+    // low over the horizon and ahead of where you drive (the road heads along +z), so the chase camera sees it
+    const mEl = R(0.09, 0.13), mAz = Math.PI / 2 + R(-0.3, 0.3);
+    SKY.sun = [Math.cos(mAz) * Math.cos(mEl), Math.sin(mEl), Math.sin(mAz) * Math.cos(mEl)];
     SKY.sunCol = [0.34, 0.42, 0.6];
     SKY.horizon = [0.028, 0.04, 0.075];
     SKY.zenith = [0.004, 0.008, 0.024];
