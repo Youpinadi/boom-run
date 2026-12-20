@@ -324,6 +324,41 @@ fn pick(a: Ramp, b: Ramp) -> Ramp {
   return a;
 }
 
+// Spiral twist: drive into a half circle that climbs and banks harder and harder toward the outside,
+// then leaves you off a tilted lip into a corkscrew. d = offset from the circle's centre, ang = direction
+// of the middle of the arc, cw = +1 / -1 picks which end is the entry.
+fn spiralRamp(d: vec2f, ang: f32, cw: f32) -> Ramp {
+  var out = Ramp(0.0, 0.0, 0.0, 0.0);
+  let Rs = 15.0; let Ws = 7.0; let Hs = 3.4;
+  let r = length(d);
+  let vv = r - Rs;
+  if (abs(vv) > Ws * 0.5 + 7.0) { return out; }
+  var th = (atan2(d.x, d.y) - ang) * cw;
+  th = th - 6.2831853 * floor((th + 3.14159265) / 6.2831853);
+  let half = 1.5707963;                               // 180 degrees of arc
+  let back = 0.55;                                    // gentle back slope after the lip
+  if (th < -half || th > half + back) { return out; }
+  let t = (th + half) / (2.0 * half);                 // 0 at the entry, 1 at the lip
+  var base = 0.0; var tb = 0.0;
+  if (t <= 1.0) {
+    base = Hs * mix(t, t * t, 0.45);
+    tb = tan(0.62 * t * t) * smoothstep(0.0, 0.2, t);   // bank: flat at the entry, ~32 deg at the lip
+  } else {
+    let k = 1.0 - (th - half) / back;                  // behind the lip: slope back down
+    base = Hs * k * k; tb = tan(0.62) * k;
+  }
+  let hc = base + clamp(vv, -Ws * 0.5, Ws * 0.5) * tb;  // outer edge high, inner edge low
+  out.h = rampSide(max(hc, 0.0), vv, Ws);
+  out.mask = step(0.02, out.h);
+  out.u = (th + half) * Rs;
+  out.lip = smoothstep(0.93, 0.97, t) * (1.0 - step(1.0, t));
+  return out;
+}
+// Roadside spirals: some slots get one instead of a normal ramp. Its arc swings away from the road, so you
+// peel off the road into it and get launched back over the road.
+const SPIRAL_D = 18.0;
+fn isSpiralSlot(k: i32) -> bool { return abs(k) > 2 && hashI(vec2i(k, 6097)) < 0.3; }
+
 fn bigRamp(xz: vec2f) -> Ramp {
   var out = Ramp(0.0, 0.0, 0.0, 0.0);
   let cell = floor(xz / RAMP_CELL + 0.5);
@@ -381,35 +416,7 @@ fn bigRamp(xz: vec2f) -> Ramp {
     out.lip = smoothstep(Uq - 0.6, Uq - 0.2, u) * (1.0 - step(Uq + 0.6, u));
     return out;
   }
-  if (kind == 7) {
-    // Spiral twist: drive into a half circle that climbs and banks harder and harder toward the outside,
-    // then leaves you off a tilted lip into a corkscrew. Mirrored at random (clockwise / counter-clockwise).
-    let Rs = 15.0; let Ws = 7.0; let Hs = 3.4;
-    let r = length(d);
-    let vv = r - Rs;
-    if (abs(vv) > Ws * 0.5 + 7.0) { return out; }
-    let cw = select(-1.0, 1.0, hashI(ci + vec2i(61, 29)) < 0.5);
-    var th = (atan2(d.x, d.y) - ang) * cw;
-    th = th - 6.2831853 * floor((th + 3.14159265) / 6.2831853);
-    let half = 1.5707963;                               // 180 degrees of arc
-    let back = 0.55;                                    // gentle back slope after the lip
-    if (th < -half || th > half + back) { return out; }
-    let t = (th + half) / (2.0 * half);                 // 0 at the entry, 1 at the lip
-    var base = 0.0; var tb = 0.0;
-    if (t <= 1.0) {
-      base = Hs * mix(t, t * t, 0.45);
-      tb = tan(0.62 * t * t) * smoothstep(0.0, 0.2, t);   // bank: flat at the entry, ~32 deg at the lip
-    } else {
-      let k = 1.0 - (th - half) / back;                  // behind the lip: slope back down
-      base = Hs * k * k; tb = tan(0.62) * k;
-    }
-    let hc = base + clamp(vv, -Ws * 0.5, Ws * 0.5) * tb;  // outer edge high, inner edge low
-    out.h = rampSide(max(hc, 0.0), vv, Ws);
-    out.mask = step(0.02, out.h);
-    out.u = (th + half) * Rs;
-    out.lip = smoothstep(0.93, 0.97, t) * (1.0 - step(1.0, t));
-    return out;
-  }
+  if (kind == 7) { return spiralRamp(d, ang, select(-1.0, 1.0, hashI(ci + vec2i(61, 29)) < 0.5)); }
   // kind 5: banked curve, an arc whose surface rises toward the outside (carve around it)
   let Ra = 17.0;
   let Wb = 7.5;
@@ -477,6 +484,17 @@ fn roadsideSlot(xz: vec2f, k: i32) -> Ramp {
     if (dot(d, d) > (LT + 4.0) * (LT + 4.0)) { return out; }
     return tableTop(dot(d, t), dot(d, vec2f(t.y, -t.x)), CH_L, CH_H, CH_W, CH_CV, CH_D, CH_LD);
   }
+  if (isSpiralSlot(k)) {
+    let zc = f32(k) * ROADSIDE_SP;
+    let t = normalize(vec2f(roadDX(zc), 1.0));
+    let n = vec2f(t.y, -t.x);
+    let side = select(-1.0, 1.0, hashI(vec2i(k, 6101)) < 0.5);
+    let dir = n * side;
+    let ctr = vec2f(roadX(zc), zc) + dir * SPIRAL_D;
+    // entry on the near end when driving the usual way (+z), so you can peel off into it
+    let cw = select(-1.0, 1.0, (dot(vec2f(dir.y, -dir.x), t) > 0.0) == (hashI(vec2i(k, 6103)) < 0.75));
+    return spiralRamp(xz - ctr, atan2(dir.x, dir.y), cw);
+  }
   if (r0 > 0.5 && abs(k) > 1) { return out; }
   let zc = (f32(k) + (hashI(vec2i(k, 6029)) - 0.5) * 0.3) * ROADSIDE_SP;
   let t = normalize(vec2f(roadDX(zc), 1.0));
@@ -520,6 +538,7 @@ fn padSlot(xz: vec2f, k: i32) -> vec4f {
     if (abs(u) > 0.5 || abs(v) > 0.5) { return vec4f(0.0); }
     return vec4f(1.0, u, v, 0.0);
   }
+  if (isSpiralSlot(k)) { return vec4f(0.0); }
   let r0 = hashI(vec2i(k, 6011));
   if (r0 > 0.5 && abs(k) > 1) { return vec4f(0.0); }
   if (k != 0 && hashI(vec2i(k, 6071)) > 0.5) { return vec4f(0.0); }   // only some ramps get one
@@ -556,7 +575,7 @@ fn padAt(xz: vec2f) -> vec4f {
 }
 fn roadsideRamp(xz: vec2f) -> Ramp {
   // cheap reject: only within ~20 m of the road
-  if (abs(roadSD(xz)) > 34.0) { return Ramp(0.0, 0.0, 0.0, 0.0); }   // must cover the widest flank
+  if (abs(roadSD(xz)) > 46.0) { return Ramp(0.0, 0.0, 0.0, 0.0); }   // must cover the widest flank (and the spirals)
   let k = i32(floor(xz.y / ROADSIDE_SP + 0.5));
   return pick(pick(roadsideSlot(xz, k - 1), roadsideSlot(xz, k)), roadsideSlot(xz, k + 1));
 }

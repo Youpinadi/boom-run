@@ -1665,6 +1665,7 @@ window.createGame = function createGame(api) {
       const u = ((x - cx) * tx + (z - cz) * tz) / PAD_LEN, v = ((x - cx) * tz - (z - cz) * tx) / PAD_W;
       return Math.abs(u) <= 0.5 && Math.abs(v) <= 0.5 ? [tx, tz] : null;
     }
+    if (Math.abs(k) > 2 && hashI(k, 6097) < 0.3) return null;   // spiral slot
     if (hashI(k, 6011) > 0.5 && Math.abs(k) > 1) return null;
     if (k !== 0 && hashI(k, 6071) > 0.5) return null;
     const rk = hashI(k, 6047);
@@ -2120,6 +2121,7 @@ window.createGame = function createGame(api) {
       const nx = tz, nz = -tx, LT = 10 + 3.5 + 24, off = ROAD_HW + 3.5 + 5.6;
       return { ox: roadX(zc) + nx * ch.side * off - tx * LT * 0.5, oz: zc + nz * ch.side * off - tz * LT * 0.5, dx: tx, dz: tz, LT, chain: true };
     }
+    if (Math.abs(k) > 2 && hashI(k, 6097) < 0.3) return null;   // spiral slot
     if (hashI(k, 6011) > 0.5 && Math.abs(k) > 1) return null;
     const rk = hashI(k, 6047);
     const twisted = rk > 0.48 || k === 1 || k === -1;
