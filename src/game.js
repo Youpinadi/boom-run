@@ -2307,22 +2307,50 @@ window.createGame = function createGame(api) {
   const pets = [];
   let petTimer = 0;
   const yawQ = (y) => qAxis([0, 1, 0], y);
+  // Habitat: grass patches (CPU mirror of the terrain shader's grass mask) and puddles
+  function grassAt(x, z) {
+    if (Math.abs(roadSD(x, z)) < ROAD_HW + 3) return 0;
+    if (sstep(0.48, 0.72, fbm(x * 0.018 + 40, z * 0.018 + 2, 4)) > 0.4) return 0;   // sand
+    if (desertAt(x, z) > 0.5) return 0;
+    return sstep(0.47, 0.55, fbm(x * 0.21 + 90, z * 0.21 + 15, 4));
+  }
+  const wetAt = (x, z) => api.waterAt(x, z) > api.heightAt(x, z) + 0.02;
+  function nearWater(x, z, r = 3) {
+    for (let k = 0; k < 8; k++) { const a = k * TAU / 8; if (wetAt(x + Math.cos(a) * r, z + Math.sin(a) * r)) return a; }
+    return null;
+  }
+  const habitat = (x, z) => (wetAt(x, z) ? -1 : nearWater(x, z) !== null ? 1.2 : grassAt(x, z) > 0.5 ? 1 : 0);
   function petSpawn() {
     const P = car.pos, models = api.petModels;
-    for (let tries = 0; tries < 12; tries++) {
-      const a = rand(0, TAU), d = rand(30, 90);
+    for (let tries = 0; tries < 40; tries++) {
+      const a = rand(0, TAU), d = rand(28, 90);
       const x = P[0] + Math.cos(a) * d, z = P[2] + Math.sin(a) * d;
-      if (Math.abs(roadSD(x, z)) < ROAD_HW + 2) continue;
+      if (Math.abs(roadSD(x, z)) < ROAD_HW + 2 || habitat(x, z) <= 0) continue;
       const type = Math.floor(Math.random() * models.length), m = models[type];
       const s = (PET_SCALE[m.name] || 0.7) * rand(0.9, 1.1), yaw = rand(0, TAU);
       const nodes = m.nodes.map((n) => ({ ...n,
         leg: n.name.startsWith('leg-') ? ((n.name.includes('front') === n.name.includes('right')) ? 0 : Math.PI) : null,
         wing: n.name === 'wing-left' ? 1 : n.name === 'wing-right' ? -1 : 0, body: n.name === 'body' }));
       pets.push({ type, m, nodes, s, pos: [x, api.heightAt(x, z) + PET_CY * s, z], vel: [0, 0, 0], yaw, q: yawQ(yaw), angVel: [0, 0, 0],
-        mode: 'idle', t: rand(0.5, 2.5), want: yaw, speed: 0, ph: rand(0, TAU), restT: 0, flee: 0, getup: null, air: 0 });
+        mode: 'idle', t: rand(0.5, 2.5), want: yaw, speed: 0, ph: rand(0, TAU), restT: 0, flee: 0, getup: null, air: 0,
+        home: [x, z], graze: 0, checkT: 0 });
       return;
     }
   }
+  // Pick a heading that keeps the animal on its patch: back home if it strayed, else the best of a few tries
+  function petPickWay(p) {
+    const dh = Math.hypot(p.home[0] - p.pos[0], p.home[1] - p.pos[2]);
+    if (dh > 40 && habitat(p.pos[0], p.pos[2]) > 0) { p.home = [p.pos[0], p.pos[2]]; }
+    else if (dh > 9) return Math.atan2(p.home[0] - p.pos[0], p.home[1] - p.pos[2]) + rand(-0.4, 0.4);
+    let best = p.yaw + rand(-1.8, 1.8), bs = -9;
+    for (let k = 0; k < 6; k++) {
+      const a = p.yaw + rand(-2.4, 2.4), x = p.pos[0] + Math.sin(a) * 4, z = p.pos[2] + Math.cos(a) * 4;
+      const sc = habitat(x, z) + Math.random() * 0.3;
+      if (sc > bs) { bs = sc; best = a; }
+    }
+    return best;
+  }
+
   // Cartoon sounds (CC0 recordings): bonk + squeak when hit, slide-whistle fall when blasted,
   // boing on the bounces, dizzy whistle or a cork pop when they get back up
   const PET_SFX = { pet_boing1: [10, 0, 0], pet_boing2: [0.5, 0, 0], pet_bonk: [0.95, 0, 0], pet_dizzy: [1.4, 0, 0],
@@ -2401,9 +2429,20 @@ window.createGame = function createGame(api) {
     }
     if (p.flee > 0) p.mode = 'run';
     else if (p.mode === 'run' || p.t <= 0) {
-      if (Math.random() < 0.6) { p.mode = 'walk'; p.want = p.yaw + rand(-1.8, 1.8); p.t = rand(2, 6); }
-      else { p.mode = 'idle'; p.t = rand(1.5, 4); }
+      if (Math.random() < 0.5) { p.mode = 'walk'; p.want = petPickWay(p); p.t = rand(2, 5); }
+      else { p.mode = 'idle'; p.t = rand(2, 5); }
     }
+    // walking: don't wade into puddles or wander off the patch (check a step ahead now and then)
+    p.checkT -= dt;
+    if (p.mode === 'walk' && p.checkT <= 0) {
+      p.checkT = 0.5;
+      const ax = p.pos[0] + Math.sin(p.yaw) * 1.2, az = p.pos[2] + Math.cos(p.yaw) * 1.2;
+      if (wetAt(ax, az)) { p.mode = 'idle'; p.t = rand(3, 6); }                 // reached the water: drink
+      else if (habitat(ax, az) <= 0 && habitat(p.pos[0], p.pos[2]) > 0) p.want = petPickWay(p);
+    }
+    // grazing / drinking: head down while standing on grass or at the water's edge
+    const feed = p.mode === 'idle' && (grassAt(p.pos[0], p.pos[2]) > 0.5 || nearWater(p.pos[0], p.pos[2], 1.6) !== null);
+    p.graze += ((feed ? 1 : 0) - p.graze) * Math.min(1, dt * 3);
     const vmax = (p.mode === 'run' ? 5.5 : p.mode === 'walk' ? 1.3 : 0) * (0.55 + 0.5 * p.s);
     p.speed += (vmax - p.speed) * Math.min(1, dt * 4);
     const e = Math.atan2(Math.sin(p.want - p.yaw), Math.cos(p.want - p.yaw));
@@ -2486,6 +2525,7 @@ window.createGame = function createGame(api) {
         if (n.wing) r = qMul(r, qAxis([0, 0, 1], n.wing * (p.mode === 'idle' ? 0 : (0.25 + 0.55 * Math.abs(Math.sin(p.ph * 1.7))) * (p.mode === 'walk' ? 0.4 : 1))));
         if (n.body && p.speed > 0.2 && p.mode !== 'tumble') t = [t[0], t[1] + Math.abs(Math.sin(p.ph)) * 0.05, t[2]];
         if (n.body && p.mode === 'idle') t = [t[0], t[1] + Math.sin(state.t * 2 + p.ph) * 0.012, t[2]];
+        if (n.body && p.graze > 0.01 && p.mode !== 'tumble') r = qMul(r, qAxis([1, 0, 0], p.graze * (0.32 + 0.06 * Math.sin(state.t * 7 + p.ph))));   // head down: graze / drink
         const L = trs(t, r, n.s);
         world[i] = n.parent >= 0 ? M.multiply(world[n.parent], L) : M.multiply(W, L);
         if (n.mesh >= 0) draws.push({ key: `pet:${p.type}:${n.mesh}`, m: world[i], color, emit });

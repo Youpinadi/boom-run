@@ -52,7 +52,7 @@ The ⚙ button in the top right holds the same settings. On touch screens, on-sc
 
 **Rival**
 - A blue CPU car runs the same physics, roams near you, hunts ramps and does its own tricks.
-- Animals wander the fields and run from speeding cars. Hit one, or set off a blast next to it, and it goes flying with cartoon sounds, then gets back up. They cast shadows and stir the smoke they walk through.
+- Animals live on grass patches and around puddles: they graze, drink, wander and run from speeding cars. Hit one, or set off a blast next to it, and it goes flying with cartoon sounds, then gets back up. They cast shadows and stir the smoke they walk through.
 
 **World**
 - Endless seeded terrain with distinct regions (soil, red clay, salt flats, volcanic gravel, meadows), a winding road and puddles you can splash through.
