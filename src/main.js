@@ -1,4 +1,4 @@
-// Explosion Sim — WebGPU 3D explosion simulator.
+// Boom Run — WebGPU 3D explosion simulator.
 // GPU particles (compute shader), HDR rendering, bloom, ACES tonemapping.
 (async () => {
   'use strict';
