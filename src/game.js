@@ -258,6 +258,44 @@ window.createGame = function createGame(api) {
   // ---------------------------------------------------------------------------
   // Input
   // ---------------------------------------------------------------------------
+  // Game controller (standard layout, Xbox names): RT gas, LT brake, left stick or d-pad steer, A boost,
+  // B handbrake, X or RB missile, LB slow motion (hold), Y repair, Start start / back on the wheels.
+  // It writes to the same state as the touch buttons, only when something changes, so it can share with them.
+  const padWas = {};
+  let padGp = null;
+  function pollPad() {
+    const all = navigator.getGamepads ? [...navigator.getGamepads()].filter((p) => p && p.connected && p.axes.length >= 2) : [];
+    const gp = all.find((p) => p.mapping === 'standard') || all[0] || null;
+    if (gp && !padGp && state.mode === 'playing') popup('CONTROLLER ON');
+    padGp = gp;
+    const b = (i) => { const x = gp && gp.buttons[i]; return x ? Math.max(x.value, x.pressed ? 1 : 0) : 0; };
+    const edge = (name, on) => { const was = !!padWas[name]; padWas[name] = on; return on === was ? 0 : on ? 1 : -1; };
+    const hold = (name, on) => { if (edge(name, on)) touch[name] = on; };
+    const inMenu = state.mode !== 'playing';
+    // Start / A begins a run; that press of A must not also boost
+    const go = edge('start', b(9) > 0.5), a = edge('a', b(0) > 0.5);
+    if (inMenu ? go > 0 || a > 0 : go > 0) { api.ensureAudio(); if (inMenu) start(); else resetUpright(); padWas.aLock = inMenu; }
+    if (b(0) < 0.5) padWas.aLock = false;
+    hold('gas', b(7) > 0.06);
+    touch.gasAmt = b(7) > 0.06 ? Math.min(1, b(7) * 1.08) : undefined;      // the trigger doses the throttle
+    hold('brake', b(6) > 0.15);
+    hold('boost', b(0) > 0.5 && !padWas.aLock);
+    hold('hand', b(1) > 0.5);
+    hold('fire', b(2) > 0.5 || b(5) > 0.5);
+    const x = gp ? gp.axes[0] : 0, m = Math.max(0, (Math.abs(x) - 0.12) / 0.86);     // dead zone, finer near the middle
+    const steer = b(15) > 0.5 ? 1 : b(14) > 0.5 ? -1 : Math.sign(x) * Math.min(1, Math.pow(m, 1.5));
+    if (steer || padWas.steer) touch.steer = steer;
+    padWas.steer = steer !== 0;
+    const slow = edge('slow', b(4) > 0.5);
+    if (slow > 0) { keys.enter = true; if (!inMenu) state.cineReq = state.t; }
+    if (slow < 0) { keys.enter = false; state.cineRelease = true; }
+    if (edge('fix', b(3) > 0.5) > 0 && state.mode !== 'menu') repairCar();
+  }
+  function rumble(strong, weak, ms) {
+    const v = padGp && padGp.vibrationActuator;
+    if (!v || !v.playEffect || strong + weak < 0.05) return;
+    try { const p = v.playEffect('dual-rumble', { duration: ms, strongMagnitude: clamp(strong, 0, 1), weakMagnitude: clamp(weak, 0, 1) }); if (p && p.catch) p.catch(() => {}); } catch (_) { /* no rumble on this pad */ }
+  }
   const isDrive = (k) => ['arrowup', 'arrowdown', 'arrowleft', 'arrowright', 'w', 'a', 's', 'd', 'z', 'q', ' ', 'shift'].includes(k);
   const TAU = Math.PI * 2;
   window.addEventListener('keydown', (e) => {
@@ -362,6 +400,7 @@ window.createGame = function createGame(api) {
     state.health = 100;
     state.bombs = [];
     state.missiles = [];
+    state.jump = null;
     clearDents();
     loose.length = 0;
     state.recentBooms = [];
@@ -375,11 +414,15 @@ window.createGame = function createGame(api) {
     startEngine();
   }
 
-  // R: put the car back on its wheels and fully repair it (also brings a wreck back, keeping the run going)
+  // R: put the car back on its wheels and fully repair it (also brings a wreck back, keeping the run going).
+  // It never changes the car's speed: upright or in mid-air, only the bodywork is repaired and the driving
+  // goes on; overturned, it turns back onto its wheels while still moving along.
   function repairCar() {
     if (car.healT > 0) return;
     car.healFrom = { dents: dents.map((e) => ({ c: e.c.slice(), r: e.r, k: e.k.slice() })), health: Math.max(0, state.health),
-      q0: car.q.slice(), p0: car.pos.slice() };
+      q0: car.q.slice(), p0: car.pos.slice(), v0: [car.vel[0], 0, car.vel[2]] };
+    const high = car.pos[1] - COM_Y - api.heightAt(car.pos[0], car.pos[2]) > 1.2;
+    const poseOk = !car.dead && (high || qRot(car.q, [0, 1, 0])[1] > 0.6);
     state.health = 100;
     loose.length = 0;
     car.wheelsOff = false; car.detachQ = null; car.offWheels = null; car.ubOff = null; car.shed = null;
@@ -394,7 +437,8 @@ window.createGame = function createGame(api) {
     const f = car.heading, yaw = Math.atan2(f[0], f[2]);
     car.healFrom.q1 = qAxis([0, 1, 0], yaw);
     car.healFrom.yaw = yaw;
-    car.healT = HEAL_T;
+    car.healFrom.placed = poseOk;
+    car.healT = poseOk ? REP_DENT + REP_MARKS : HEAL_T;
     popup('REPAIRING');
   }
 
@@ -451,10 +495,10 @@ window.createGame = function createGame(api) {
 
   // Random show explosions: varied types, at a comfortable distance, mostly in view (no targets, no damage)
   const SHOW_TYPES = [
-    ['highExplosive', 0.11, [0.8, 1.3]], ['fireball', 0.09, [0.9, 1.4]], ['thermobaric', 0.07, [0.7, 1.0]],
-    ['airburst', 0.07, [0.8, 1.2]], ['cluster', 0.07, [0.8, 1.1]], ['napalm', 0.07, [0.8, 1.2]], ['mushroom', 0.06, [0.6, 0.9]],
-    ['dirtGeyser', 0.09, [0.8, 1.3]], ['fireColumn', 0.08, [0.8, 1.2]], ['fuelDepot', 0.08, [0.7, 1.0]],
-    ['barrage', 0.07, [0.8, 1.1]], ['shockwave', 0.07, [0.8, 1.1]], ['emberBurst', 0.07, [0.8, 1.2]],
+    ['highExplosive', 0.155, [0.8, 1.3]], ['fireball', 0.135, [0.9, 1.4]], ['thermobaric', 0.07, [0.7, 1.0]],
+    ['airburst', 0.07, [0.8, 1.2]], ['cluster', 0.025, [0.8, 1.1]], ['napalm', 0.025, [0.8, 1.2]], ['mushroom', 0.06, [0.6, 0.9]],
+    ['dirtGeyser', 0.135, [0.8, 1.3]], ['fireColumn', 0.08, [0.8, 1.2]], ['fuelDepot', 0.08, [0.7, 1.0]],
+    ['barrage', 0.025, [0.8, 1.1]], ['shockwave', 0.07, [0.8, 1.1]], ['emberBurst', 0.07, [0.8, 1.2]],
   ];
   function sceneryExplosion() {
     let type = SHOW_TYPES[0];
@@ -550,6 +594,7 @@ window.createGame = function createGame(api) {
   // Missiles: pop off the roof, ignite, loft into an arc toward the aim point, dive in
   // ---------------------------------------------------------------------------
   const MAX_MISSILES = 14;
+  const SEEK_COS = Math.cos(30 * Math.PI / 180);   // seekers only see 30 deg either side of straight ahead
   // Roof launcher (body-mesh units): a hatch in the roof opens, a twin-tube launcher rises out of it
   const HATCH = { zc: 0.45, hw: 0.31, len: 0.72, y: 1.1 };
   function bodyMatrix() {
@@ -576,26 +621,107 @@ window.createGame = function createGame(api) {
     const lead = Math.min(12, Math.max(0, dot(car.vel, fw)) * (range / 40));
     const tx = car.pos[0] + fw[0] * (range + lead) + rt[0] * rand(-2, 2);
     const tz = car.pos[2] + fw[2] * (range + lead) + rt[2] * rand(-2, 2);
-    // Lock onto a nearby animal: the closest one within 90 m that isn't behind the car, preferring
-    // one no other missile is already chasing. Without one, it lands ahead of the car as before.
+    // Lock onto a nearby animal: the closest one within 60 m in a
+    // narrow cone ahead of the car (never off to the sides or behind), preferring
+    // one no other missile is already chasing. Without one, it blows a jump crater far ahead of the car.
     let pet = null, best = 1e9;
     for (const p of pets) {
       const dx = p.pos[0] - car.pos[0], dz = p.pos[2] - car.pos[2], d = Math.hypot(dx, dz);
-      if (d > 90 || d < 6) continue;
+      if (d > 60 || d < 6) continue;
       const ahead = (dx * fw[0] + dz * fw[2]) / d;
-      if (ahead < -0.25) continue;
+      if (ahead < SEEK_COS) continue;
       const taken = state.missiles.some((m) => m.pet === p);
       const score = d * (1.6 - ahead * 0.6) + (taken ? 60 : 0);
       if (score < best) { best = score; pet = p; }
     }
     const vel = add(add(add(car.vel, scale(up, 7.5)), scale(f, 7)), scale(right, side * 1.0));
     const target = pet ? pet.pos.slice() : [tx, api.heightAt(tx, tz), tz];
-    state.missiles.push({ pos, core: pos.slice(), vel, dir: norm(vel), t: 0, target, pet,
-      seed: Math.random() * 6.283, spin: side, trail: 0, motor: false });
+    // one jump at a time: extra missiles fired meanwhile land off to the sides, clear of the run-up
+    const busy = state.jump || state.missiles.some((m) => m.jump);
+    const jump = !pet && !busy && state.mode === 'playing' && !car.dead ? pickJump() : null;
+    if (!pet && busy) {
+      const off = side * rand(17, 24);
+      target[0] += rt[0] * off; target[2] += rt[2] * off; target[1] = api.heightAt(target[0], target[2]);
+    }
+    state.missiles.push({ pos, core: pos.slice(), vel, dir: norm(vel), t: 0, target, pet, jump,
+      seed: Math.random() * 6.283, spin: side, motor: false });
     whoosh();
   }
 
+  // ---- Missile jump: a round crater whose raised rim is the takeoff ramp. The car runs up the
+  // outside of it and flies over the hole, through a fireball bursting out of it
+  // Kinds of jump: rim crest radius r, bowl depth, rim height h (m), takeoff angle (deg)
+  const JUMPS = [
+    { r: 8, depth: 1.4, h: 2.2, angle: 22 },    // classic
+    { r: 5.5, depth: 1.8, h: 1.9, angle: 32 },  // small and steep: high and short
+    { r: 9, depth: 0.9, h: 1.6, angle: 14 },    // wide and shallow: low and long
+    { r: 11, depth: 2.4, h: 3.0, angle: 21 },   // huge
+    { r: 7, depth: 2.2, h: 2.6, angle: 28 },    // deep
+  ];
+  const outerR = (J) => J.r + 1.7 * J.h / Math.tan(J.angle * Math.PI / 180);
+  let lastJump = -1;
+  // a random kind, not the same twice in a row, among those the car can clear at its current speed
+  function pickJump() {
+    const v = Math.max(16, Math.hypot(car.vel[0], car.vel[2]));
+    const ok = JUMPS.map((_, i) => i).filter((i) => v * v * Math.sin(2 * JUMPS[i].angle * Math.PI / 180) / 9.81 > JUMPS[i].r * 2.5);
+    const from = ok.length > 1 ? ok.filter((i) => i !== lastJump) : ok.length ? ok : [1];
+    lastJump = from[Math.floor(Math.random() * from.length)];
+    const J = JUMPS[lastJump];
+    return { r: J.r * rand(0.92, 1.08), depth: J.depth, h: J.h * rand(0.92, 1.08), angle: J.angle + rand(-2, 2) };
+  }
+  function travelDir() {
+    const sp = Math.hypot(car.vel[0], car.vel[2]);
+    const f = qRot(car.q, [0, 0, 1]);
+    return sp > 5 ? [car.vel[0] / sp, 0, car.vel[2] / sp] : norm([f[0], 0, f[2]]);
+  }
+  // Where the crater should be, given where the car will be when the missile gets there. About 1.5 s of
+  // driving is left at that point; the last part of the flight settles on the most even ground around.
+  function aimJump(m) {
+    if (m.locked) return;
+    const d = travelDir(), v = Math.max(0, dot(car.vel, d));
+    const left = len(sub(m.target, m.core)) / (44 + v);
+    const gap = clamp(v * 1.4, 28, 42) + outerR(m.jump);
+    let best = null, bs = 1e9;
+    for (const o of left < 0.8 && m.t > 0.5 ? [0, -6, 6, -12, 12] : [0]) {
+      const D = Math.max(gap + o, 28) + v * left, x = car.pos[0] + d[0] * D, z = car.pos[2] + d[2] * D;
+      const at = (k) => api.heightAt(x + d[0] * k, z + d[2] * k);
+      const a = at(-18), b = at(18);
+      let bump = Math.abs(o) * 0.02;
+      for (const k of [-13, -8, -3, 3, 8, 13]) bump = Math.max(bump, Math.abs(at(k) - (a + (b - a) * (k + 18) / 36)));
+      // level from side to side too: next to a ramp's flank, the takeoff would tip the car over
+      for (const k of [-14, -8, 0]) for (const w of [-5, 5]) bump = Math.max(bump, Math.abs(api.heightAt(x + d[0] * k + d[2] * w, z + d[2] * k - d[0] * w) - at(k)));
+      if (bump < bs) { bs = bump; best = [x, at(0), z]; }
+    }
+    m.target = best;
+    if (left < 0.6 && m.t > 0.5) m.locked = true;
+  }
+  function jumpImpact(x, z, J) {
+    const power = clamp((J.r / 8) ** 2, 0.6, 1.8);
+    const d = norm([x - car.pos[0], 0, z - car.pos[2]]);   // lined up with the car
+    api.detonate(x, z, power, 'jumpHit', true);
+    api.addJumpCrater(x, z, J.r, J.depth, J.h, J.angle, car.pos[0] + d[0] * 20, car.pos[2] + d[2] * 20);
+    state.jump = { x, z, d, t: 0, fired: false, r: J.r, power, kind: J };
+  }
+  function updateJump(dt) {
+    const j = state.jump;
+    if (!j) return;
+    j.t += dt;
+    const rx = car.pos[0] - j.x, rz = car.pos[2] - j.z;
+    const u = rx * j.d[0] + rz * j.d[2], v = rx * j.d[2] - rz * j.d[0];
+    const s = dot(car.vel, j.d);
+    // half a second before the crest: the fireball has time to burst out of the hole as the car flies over
+    if (!j.fired && Math.abs(v) < 7 && s > 8 && u > -j.r - s * 0.5 && u < 0) {
+      j.fired = true;
+      const D = s * 0.1, k = v * 0.8;
+      const x = j.x + j.d[0] * D + j.d[2] * k, z = j.z + j.d[2] * D - j.d[0] * k;
+      api.detonate(x, z, j.power, 'jumpFire', true);   // for show: no damage
+      state.recentBooms = (state.recentBooms || []).concat({ x, z, t: state.t });   // the replay films this one
+    }
+    if (j.t > 12 || u > 30 || (j.t > 2 && u < -90)) state.jump = null;
+  }
+
   function updateMissiles(dt) {
+    updateJump(dt);
     const c = api.domainCenter();
     for (let i = state.missiles.length - 1; i >= 0; i--) {
       const m = state.missiles[i];
@@ -611,15 +737,18 @@ window.createGame = function createGame(api) {
           m.target = [p[0] + m.pet.vel[0] * tFly, p[1], p[2] + m.pet.vel[2] * tFly];
         }
       }
+      if (m.jump) aimJump(m);
       const to = sub(m.target, m.core);
       const dist = len(to);
       if (m.motor) {
         // Guidance of the path's center: loft above the target while far, then dive
         const loft = Math.min(18, dist * 0.3) * (dist > 14 ? 1 : 0);
         const want = norm(add(to, [0, loft, 0]));
-        const turn = Math.min(1, (m.t < 0.6 ? 2.2 : m.pet ? 5.5 : 4.2) * dt);
+        const turn = Math.min(1, (m.t < 0.6 ? 2.2 : m.pet ? 5.5 : m.jump ? 6 : 4.2) * dt);
         dir = norm(add(dir, scale(sub(want, dir), turn)));
-        m.vel = scale(dir, Math.min(48, sp + 40 * dt));
+        // a jump missile has to get well ahead of the car, however fast it's going
+        const top = m.jump ? 48 + Math.max(0, dot(car.vel, travelDir())) : 48;
+        m.vel = scale(dir, Math.min(top, sp + (m.jump ? 70 : 40) * dt));
       }
       m.vel[1] -= 9.81 * dt * (m.motor ? 0.25 : 1);
       m.core = add(m.core, scale(m.vel, dt));
@@ -636,21 +765,20 @@ window.createGame = function createGame(api) {
       const step = sub(m.pos, prev);
       if (len(step) > 1e-4) m.dir = norm(step);
 
-      // Exhaust: volumetric smoke in the fluid grid when inside it, particles otherwise; flame always
-      const inside = Math.max(Math.abs(m.pos[0] - c[0]), Math.abs(m.pos[2] - c[1])) < api.domainHalf - 3;
-      // (no smoke fed into the coarse fluid grid: at that resolution a thin trail turns into a blob)
-      m.trail += dt;
-      while (m.trail > 1 / 90) {
-        m.trail -= 1 / 90;
-        const back = add(m.pos, scale(m.dir, -0.55 - Math.random() * len(step)));
-        api.spawnTrail(back[0], back[1], back[2], -m.dir[0] * 6, -m.dir[1] * 6, -m.dir[2] * 6, m.motor, !inside);
+      // Exhaust: a volumetric plume strung along the path actually flown, whatever the speed or frame rate
+      if (m.motor && dt > 0) {
+        if (!m.plume) m.plume = api.startPlume();
+        api.feedPlume(m.plume, add(prev, scale(m.dir, -0.6)), add(m.pos, scale(m.dir, -0.6)), m.dir, dt);
       }
 
       const ground = api.heightAt(m.pos[0], m.pos[2]);
       const hitPet = m.pet && m.motor && len(sub(m.pos, m.pet.pos)) < 1.4 * (m.pet.s || 1);
       if (hitPet || m.pos[1] <= ground + 0.15 || m.t > 6) {
         state.missiles.splice(i, 1);
-        missileImpact(m.pos[0], Math.max(m.pos[1], ground), m.pos[2]);
+        const dc = Math.hypot(m.pos[0] - car.pos[0], m.pos[2] - car.pos[2]);
+        // too close to line up, or beyond the ground that can be carved: an ordinary hit
+        if (m.jump && !car.dead && dc > 20 && dc < 62) jumpImpact(m.pos[0], m.pos[2], m.jump);
+        else missileImpact(m.pos[0], Math.max(m.pos[1], ground), m.pos[2]);
       }
     }
   }
@@ -720,7 +848,7 @@ window.createGame = function createGame(api) {
     g.gain.setValueAtTime(0.0001, t0);
     g.gain.exponentialRampToValueAtTime(0.06, t0 + 0.06);
     g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.9);
-    src.connect(bp).connect(g).connect(ctx.destination);
+    src.connect(bp).connect(g).connect((ctx.gameOut || ctx.destination));
     src.start(t0);
   }
 
@@ -944,7 +1072,8 @@ window.createGame = function createGame(api) {
       // strong low-end torque that tapers into the constant-power range
       const low = clamp(1 - Math.abs(vf) / 26, 0, 1);
       const cap = MASS * ((car.boosting ? 17 : 13.5) + 14 * low * low + 4 * low);   // hard launch off the line
-      engine = Math.min(cap, P / Math.max(Math.abs(vf), 1)) * (SIM_AI ? 1 : 0.6 + 0.4 * Math.max(0, state.health) / 100);
+      const dose = SIM_AI || car.boosting || down('arrowup', 'w', 'z') ? 1 : touch.gasAmt ?? 1;
+      engine = dose * Math.min(cap, P / Math.max(Math.abs(vf), 1)) * (SIM_AI ? 1 : 0.6 + 0.4 * Math.max(0, state.health) / 100);
     } else if (brake && vf < 1.0) {
       // reverse: punchy launch, tapering to a ~80 km/h top speed
       const lowR = clamp(1 - Math.abs(vf) / 10, 0, 1);
@@ -1133,7 +1262,9 @@ window.createGame = function createGame(api) {
       car.vel = sub(car.vel, scale(up, vUp * (1 - Math.exp(-(STAB * 0.2) * h))));
     }
 
-    // No air control: once airborne the car follows pure ballistics (gravity, drag, its own spin)
+    rampSpin(h, contacts, up, fwd);
+    landingAssist(h, contacts, up, fwd);
+    // No air control (bar the landing assist): once airborne the car follows pure ballistics (gravity, drag, its own spin)
     car.angVel = scale(car.angVel, Math.exp(-(contacts ? 1.2 : 0.12) * h));
 
     car.pos = add(car.pos, scale(car.vel, h));
@@ -1175,6 +1306,7 @@ window.createGame = function createGame(api) {
         const hit = -vn - 3.5;
         addDent(sub(pl, BOX_C), Math.min(0.42, 0.07 + hit * 0.05), 0.6 + Math.min(0.5, hit * 0.06));
         car.dentCooldown = 0.12;
+        if (!SIM_AI) { const q = Math.min(1, len(car.vel) / 25); rumble(0.35 + 0.65 * q, 0.5 * q, 130 + 220 * q); }
         metalCrunch(Math.min(1, 0.25 + hit * 0.09));
         impactMark(p, vp, hit);
         car.lastHit = hit;
@@ -1256,6 +1388,110 @@ window.createGame = function createGame(api) {
     }
   }
 
+  // Full turns made since takeoff (to name the tricks), each kind counted a little before it is quite complete.
+  // The multiplier follows the rotation continuously and never goes below 1: it climbs from x1 to x2 over
+  // the first turn, then it is twice the turns (x3 at one and a half, x4 at two...). 0 = no rotation.
+  // Rotation under ~40 deg is just the car pitching over a jump, not a trick. On landing, a turn that is
+  // almost exactly complete counts as complete.
+  const JUMP_PTS = 10;   // points per metre
+  function countTurns(a, landed) {
+    const flips = Math.floor(Math.abs(a.pitch) / TAU + 0.18);
+    const spins = Math.floor(Math.abs(a.yaw) / TAU + 0.15);
+    const half = spins === 0 && Math.abs(a.yaw) > Math.PI * 0.85 ? 1 : 0;
+    const rolls = Math.floor(Math.abs(a.roll) / TAU + 0.18);
+    let turns = 0;
+    for (const r of [a.pitch, a.yaw, a.roll]) {
+      const t = Math.abs(r) / TAU, near = Math.round(t);
+      if (t > 0.11) turns += landed && near > 0 && Math.abs(t - near) < 0.12 ? near : t;
+    }
+    const mult = turns ? Math.round((turns < 1 ? 1 + turns : 2 * turns) * 10) / 10 : 0;
+    return { flips, spins, half, rolls, mult };
+  }
+
+  // Twisted ramps: leaving the lip starts a clean barrel roll toward the side the face leans, timed so that one
+  // turn (two on a long flight) is just complete at touchdown. The suspension eats most of the twist of the
+  // ramp itself, so the spin is given here, over the first instants of the flight.
+  function spinRamp() {
+    const x = car.pos[0], z = car.pos[2], v = Math.hypot(car.vel[0], car.vel[2]);
+    const at = (r) => {
+      if (!r || !r.tw || (car.vel[0] * r.dx + car.vel[2] * r.dz) < v * 0.8) return false;
+      const px = x - r.ox, pz = z - r.oz, u = px * r.dx + pz * r.dz, w = px * r.dz - pz * r.dx;
+      const bend = r.type === 'corkscrew' ? 4.5 : 1;      // that face sweeps sideways
+      return u > r.LT - 6 && u < r.LT + 14 && Math.abs(w) < r.W / 2 + bend;
+    };
+    const k = Math.round(z / SP), cx = Math.round(x / 80), cz = Math.round(z / 80);
+    for (let i = -1; i <= 1; i++) { const r = rampInfo(k + i); if (at(r)) return r.tw; }
+    for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) { const r = openRamp(cx + i, cz + j); if (at(r)) return r.tw; }
+    return 0;
+  }
+  // seconds until the wheels reach the ground along the flight path (hills and landing slopes included)
+  function flightLeft(max) {
+    for (let t = 0.04; t <= max; t += 0.04) {
+      if (car.pos[1] + car.vel[1] * t - 4.905 * t * t - COM_Y < api.heightAt(car.pos[0] + car.vel[0] * t, car.pos[2] + car.vel[2] * t)) return t;
+    }
+    return max;
+  }
+  function rampSpin(h, contacts, up, fwd) {
+    const a = car.air;
+    if (!a || SIM_AI || contacts || car.dead || a.landing !== undefined || a.t < 0.06 || state.mode !== 'playing') return;
+    if (a.spin === undefined) {
+      a.spin = 0;
+      const tw = spinRamp();
+      if (tw) car.vel[1] = Math.min(car.vel[1], 11);     // a banked lip can kick a fast car absurdly high
+      const T = tw ? flightLeft(5) : 0;
+      if (T > 0.8) {
+        a.spin = tw; a.turns = T > 2.2 ? 2 : 1; a.end = a.t + T; a.look = 0;
+        a.roll0 = a.roll - Math.asin(clamp(qRot(car.q, [1, 0, 0])[1], -1, 1));    // the ramp has already banked it
+      }
+    }
+    if (!a.spin) return;
+    if ((a.look -= h) <= 0) { a.look = 0.08; a.end = a.t + flightLeft(5); }
+    // finish a touch early, then hold it level for the landing
+    const todo = a.spin * a.turns * TAU - (a.roll - a.roll0), left = a.end - a.t - 0.12;
+    const want = clamp(left > 0.1 ? todo / left : todo * 9, -11, 11);
+    const e = 1 - Math.exp(-14 * h), wr = dot(car.angVel, fwd);
+    const other = sub(car.angVel, scale(fwd, wr));
+    car.angVel = add(scale(fwd, wr + (want - wr) * e), scale(other, a.t < 0.5 ? Math.exp(-6 * h) : 1));   // and no tumbling the other ways
+  }
+
+  // Landing assist: when the car is about to touch down almost perfectly, its spin is nudged so that it does:
+  // wheels level with the ground, nose the way it's flying. It works on where the car WILL be at touchdown,
+  // so it only trims the end of a flip or roll. The further off the landing, the weaker the help, down to none.
+  const ASSIST_T = 0.8, ASSIST_FULL = 25, ASSIST_MAX = 48;   // seconds before touchdown; degrees off
+  function landingAssist(h, contacts, up, fwd) {
+    const a = car.air;
+    if (!a || SIM_AI || contacts || car.dead || a.landing !== undefined || a.t < 0.3 || state.mode !== 'playing') return;
+    // time left before the wheels touch, looked up again every 30 ms
+    a.eta = (a.eta ?? 9) - h; a.etaT = (a.etaT ?? 0) - h;
+    if (a.etaT <= 0) {
+      a.etaT = 0.03; a.eta = 9;
+      for (let t = 0.03; t <= ASSIST_T; t += 0.03) {
+        const x = car.pos[0] + car.vel[0] * t, z = car.pos[2] + car.vel[2] * t;
+        if (car.pos[1] + car.vel[1] * t - 4.905 * t * t - COM_Y < api.heightAt(x, z)) { a.eta = t; a.gn = groundNormal(x, z); break; }
+      }
+    }
+    if (a.eta > ASSIST_T || !a.gn) return;
+    const T = Math.max(a.eta, 0.06), n = a.gn, w = len(car.angVel);
+    const turn = (v) => (w > 1e-4 ? qRot(qAxis(scale(car.angVel, 1 / w), w * T), v) : v);
+    const u1 = turn(up), f1 = turn(fwd);                              // the car at touchdown
+    const flat = (v) => sub(v, scale(n, dot(v, n)));
+    const fd = flat([car.vel[0], 0, car.vel[2]]), ff = flat(f1);
+    if (len(fd) < 4 || len(ff) < 0.3) return;
+    const c = cross(u1, n), s = len(c), tilt = Math.atan2(s, dot(u1, n));
+    const yaw = Math.atan2(dot(cross(ff, fd), n), dot(ff, fd));       // left to turn to face the way it flies
+    const off = Math.max(tilt, Math.abs(yaw)) * 180 / Math.PI;
+    if (a.off0 === undefined) a.off0 = window.__assistOff = +off.toFixed(0);
+    const k = clamp((ASSIST_MAX - off) / (ASSIST_MAX - ASSIST_FULL), 0, 1);
+    if (k <= 0 || window.__noAssist) return;
+    let dw = add(s > 1e-4 ? scale(c, tilt / s) : [0, 0, 0], scale(n, yaw));
+    dw = scale(dw, k / T);
+    const m = len(dw), cap = 5;                                       // rad/s: a nudge, never a snap
+    if (m > cap) dw = scale(dw, cap / m);
+    car.angVel = add(car.angVel, scale(dw, 1 - Math.exp(-9 * h)));
+    // lined up: calm the last of the spin so it settles on its wheels instead of rocking
+    if (T < 0.15 && off < 10) car.angVel = scale(car.angVel, Math.exp(-14 * h));
+  }
+
   function landJump(upright, fourWheels) {
     const a = car.air;
     if (a.t < 0.55 || state.mode !== 'playing') return;
@@ -1263,18 +1499,22 @@ window.createGame = function createGame(api) {
     if (upright < 0.35) { popup('WIPEOUT'); jumpMeter.result = { len: 0, ok: false, t: 1.6 }; return; }
     // jump length: takeoff to first touchdown, only for a landing on all four wheels
     const jumpLen = Math.hypot((a.xl ?? car.pos[0]) - a.x0, (a.zl ?? car.pos[2]) - a.z0);
-    const flips = Math.floor(Math.abs(a.pitch) / TAU + 0.18);
-    const spins = Math.floor(Math.abs(a.yaw) / TAU + 0.15);
-    const half = spins === 0 && Math.abs(a.yaw) > Math.PI * 0.85 ? 1 : 0;
-    const rolls = Math.floor(Math.abs(a.roll) / TAU + 0.18);
+    const { flips, spins, half, rolls, mult } = countTurns(a, true);
+    const names = [];
+    if (flips) names.push((flips > 1 ? flips + 'x ' : '') + (a.pitch > 0 ? 'FRONTFLIP' : 'BACKFLIP'));
+    if (rolls) names.push((rolls > 1 ? rolls + 'x ' : '') + 'BARREL ROLL');
+    if (spins) names.push(spins * 360 + '°');
+    if (half) names.push('180°');
+    const tricks = flips + rolls + spins + half;
     const parts = [];
     let pts = Math.round(a.t * 40);
-    if (flips) { parts.push((flips > 1 ? flips + 'x ' : '') + (a.pitch > 0 ? 'FRONTFLIP' : 'BACKFLIP')); pts += flips * 300; }
-    if (rolls) { parts.push((rolls > 1 ? rolls + 'x ' : '') + 'BARREL ROLL'); pts += rolls * 300; }
-    if (spins) { parts.push(spins * 360 + '°'); pts += spins * 180; }
-    if (half) { parts.push('180°'); pts += 70; }
-    const tricks = flips + rolls + spins + half;
-    if (!parts.length) parts.push(a.t > 1.6 ? 'BIG AIR' : 'AIR');
+    const spun = mult > 0;
+    if (spun) {
+      if (!names.length) names.push('SPIN');
+      // the longer the jump, the more each turn is worth: multiplier x distance
+      pts += Math.round(mult * jumpLen * JUMP_PTS);
+      parts.push(`${names.join(' + ')}: ${jumpLen.toFixed(1)} m ×${mult.toFixed(1)}`);
+    } else parts.push(a.t > 1.6 ? 'BIG AIR' : 'AIR');
     // Smooth landing: facing the way you're going, and down on all four wheels together, or on the
     // two rear wheels first with the nose only slightly up (under ~20 deg)
     const fw = qRot(car.q, [0, 0, 1]), lv = a.v || car.vel;
@@ -1285,15 +1525,13 @@ window.createGame = function createGame(api) {
     window.__lastLand = { ang: +(Math.acos(Math.min(1, Math.max(-1, (fw[0] * lv[0] + fw[2] * lv[2]) / (fl * vl || 1)))) * 180 / Math.PI).toFixed(1), fourWheels, upright: +upright.toFixed(2), rearFirst: a.rearFirst, touchUp: +(a.touchUp ?? 0).toFixed(2), shell: a.shell, touched: a.touched, landing: +(a.landing ?? -1).toFixed(2), t: +a.t.toFixed(2), len: +jumpLen.toFixed(1) };
     if (tricks && smooth) pts = Math.round(pts * 1.25);
     if (onWheels && jumpLen > 4) {
-      const jp = Math.round(jumpLen * 10);
-      pts += jp;
-      parts.unshift(`${jumpLen.toFixed(1)} m JUMP`);
+      if (!spun) { pts += Math.round(jumpLen * JUMP_PTS); parts.unshift(`${jumpLen.toFixed(1)} m JUMP`); }
       if (jumpLen > (state.bestJump || 0)) {
         if (state.bestJump) parts.push('RECORD');
         state.bestJump = jumpLen;
         try { localStorage.setItem('boomrun.bestJump', jumpLen.toFixed(1)); } catch (e) { /* storage blocked */ }
       }
-      jumpMeter.result = { len: jumpLen, ok: true, t: 2.6 };
+      jumpMeter.result = { len: jumpLen, mult, ok: true, t: 2.6 };
     }
     // Perfect landing: all four wheels down together, level with the ground -> soak up the bounce,
     // bonus points and a short turbo kick
@@ -1309,6 +1547,8 @@ window.createGame = function createGame(api) {
         parts.push('REPAIR');
       }
       car.landSoft = 0.5;
+      api.landDust(car);
+      rumble(0.35, 0.3, 140);
       car.padT = Math.max(car.padT || 0, 1.4);
       car.boost = 100;
       speedFx = 1;
@@ -1333,9 +1573,59 @@ window.createGame = function createGame(api) {
   let engine = null;
   // Engine: a warm, low burble instead of a buzzy saw. Sine + triangle sub + a soft harmonic, gently
   // saturated, low-passed, with a slow amplitude wobble (cylinder firing) and simulated gear changes.
+  // Engine recordings: one car held at steady speeds (firing frequency of each loop, Hz). They are crossfaded and
+  // pitched by engine speed, as racing games do; played a little low, for a heavier car.
+  const ENG = { idle: 35.3, mid: 81, midhigh: 132, high: 209.7 }, ENG_PITCH = 0.8;
+  const engBuf = {};
+  function loadEngine(ctx) {
+    if (engBuf.asked) return;
+    engBuf.asked = true;
+    const get = (n, tries) => fetch(`assets/sfx/engine/${n}.wav`).then((r) => { if (!r.ok) throw new Error(r.status); return r.arrayBuffer(); })
+      .then((ab) => ctx.decodeAudioData(ab)).then((b) => { engBuf[n] = b; })
+      .catch(() => { if (tries < 3) setTimeout(() => get(n, tries + 1), 400 * (tries + 1)); });
+    for (const n of [...Object.keys(ENG), 'gravel']) get(n, 0);
+  }
+  // Loops -> tone that opens with the throttle -> warmth -> exhaust resonance -> engine.g
+  function engineLoops(e) {
+    const ctx = e.ctx, names = Object.keys(ENG);
+    if (e.loops || !names.every((n) => engBuf[n])) return;
+    const sum = ctx.createGain(), lp = ctx.createBiquadFilter(), sh = ctx.createWaveShaper(), body = ctx.createBiquadFilter(), cut = ctx.createGain();
+    lp.type = 'lowpass'; lp.frequency.value = 900; lp.Q.value = 0.6;
+    const c = new Float32Array(1024);
+    for (let k = 0; k < 1024; k++) { const x = k / 511.5 - 1; c[k] = Math.tanh(1.6 * x) / 1.6; }
+    sh.curve = c; sh.oversample = '2x';
+    body.type = 'peaking'; body.frequency.value = 105; body.Q.value = 0.9; body.gain.value = 5;
+    sum.connect(lp).connect(sh).connect(body).connect(cut).connect(e.g);
+    e.loops = names.map((n) => {
+      const src = ctx.createBufferSource(), g = ctx.createGain();
+      src.buffer = engBuf[n]; src.loop = true; g.gain.value = 0;
+      src.connect(g).connect(sum); src.start(0, Math.random() * src.buffer.duration);
+      return { f: ENG[n], src, g };
+    });
+    e.tone = lp; e.cut = cut; e.exhaust = body; e.rpm = 0;
+  }
+  // Tires rolling on the ground: gravel recording, bright off-road, dull and quiet on asphalt
+  function rollLoop(e) {
+    if (e.roll || !engBuf.gravel) return;
+    const ctx = e.ctx, src = ctx.createBufferSource(), lp = ctx.createBiquadFilter(), g = ctx.createGain();
+    src.buffer = engBuf.gravel; src.loop = true; lp.type = 'lowpass'; lp.frequency.value = 500; g.gain.value = 0;
+    src.connect(lp).connect(g).connect((ctx.gameOut || ctx.destination)); src.start();
+    const wind = ctx.createBufferSource(), wf = ctx.createBiquadFilter(), wg = ctx.createGain();
+    wind.buffer = e.white.buffer; wind.loop = true; wf.type = 'bandpass'; wf.frequency.value = 500; wf.Q.value = 0.4; wg.gain.value = 0;
+    wind.connect(wf).connect(wg).connect((ctx.gameOut || ctx.destination)); wind.start();
+    e.roll = { src, lp, g, wind, wf, wg };
+  }
+  // Unburnt fuel popping in the exhaust when lifting off at high revs
+  function exhaustPop(e, t, v) {
+    const ctx = e.ctx, src = ctx.createBufferSource(), bp = ctx.createBiquadFilter(), g = ctx.createGain();
+    src.buffer = e.white.buffer; bp.type = 'bandpass'; bp.frequency.value = rand(260, 620); bp.Q.value = 0.8;
+    g.gain.setValueAtTime(v, t); g.gain.exponentialRampToValueAtTime(0.0001, t + rand(0.035, 0.08));
+    src.connect(bp).connect(g).connect(e.exhaust); src.start(t, Math.random() * 0.8); src.stop(t + 0.1);
+  }
   function startEngine() {
     const ctx = api.audio();
     if (!ctx || engine) return;
+    loadEngine(ctx);
     loadSfx(ctx);   // fetch crash samples and prebuild the reverb bus while driving, not on the first hit
     const mk = (type) => { const o = ctx.createOscillator(); o.type = type; return o; };
     const osc = mk('sine'), osc2 = mk('triangle'), osc3 = mk('sine');
@@ -1355,7 +1645,8 @@ window.createGame = function createGame(api) {
     const g = ctx.createGain();
     g.gain.value = 0.0;
     osc.connect(g1).connect(shaper); osc2.connect(g2).connect(shaper); osc3.connect(g3).connect(shaper);
-    shaper.connect(lp).connect(burble).connect(g).connect(ctx.destination);
+    const syn = ctx.createGain(); syn.gain.value = 0.25;   // synth voice: stands in until the recordings are loaded, then only a low weight
+    shaper.connect(lp).connect(burble).connect(syn).connect(g).connect((ctx.gameOut || ctx.destination));
     osc.start(); osc2.start(); osc3.start(); lfo.start();
     // tire noise: soft brown noise, low band: a scrub, not a shriek
     const nbuf = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
@@ -1369,7 +1660,7 @@ window.createGame = function createGame(api) {
     bp.type = 'bandpass'; bp.frequency.value = 700; bp.Q.value = 1.1;
     const sg = ctx.createGain();
     sg.gain.value = 0;
-    noise.connect(bp).connect(sg).connect(ctx.destination);
+    noise.connect(bp).connect(sg).connect((ctx.gameOut || ctx.destination));
     noise.start();
     // metal scrape: the body grinding along the ground (roof slides, side slides, a wreck being dragged)
     const sbp = ctx.createBiquadFilter();
@@ -1387,7 +1678,7 @@ window.createGame = function createGame(api) {
     white.buffer = wb; white.loop = true;
     white.connect(sbp).connect(scrG); white.connect(sbp2).connect(scrG);
     const scrLp = ctx.createBiquadFilter(); scrLp.type = 'lowpass'; scrLp.frequency.value = 4200;
-    scrG.connect(scrLp).connect(ctx.destination);
+    scrG.connect(scrLp).connect((ctx.gameOut || ctx.destination));
     white.start(); jit.start();
     // TURBO: a smooth, airy rush. Mostly filtered air, a warm soft tone that glides up with the
     // spool and a faint clean turbine whistle on top; no resonance, wobble or buzz
@@ -1419,12 +1710,12 @@ window.createGame = function createGame(api) {
     const dlG = ctx.createGain(); dlG.gain.value = 0.14;
     const dlPan = ctx.createStereoPanner(); dlPan.pan.value = 0.5;
     twG.connect(tLp); ringG.connect(tLp); hissG.connect(tLp);
-    tLp.connect(tOut).connect(ctx.destination);
-    tLp.connect(dl).connect(dlG).connect(dlPan).connect(ctx.destination);
+    tLp.connect(tOut).connect((ctx.gameOut || ctx.destination));
+    tLp.connect(dl).connect(dlG).connect(dlPan).connect((ctx.gameOut || ctx.destination));
     dlG.connect(dl);
     pd1.start(); pd2.start(); pdSub.start(); wob.start(); ring.start(); ringMod.start();
     const tw1 = pd1, tw2 = pd2;
-    engine = { osc, osc2, osc3, lfo, lp, g, ctx, noise, sg, bp, gear: 0, white, jit, scrG, jitG, sbp, sbp2,
+    engine = { syn, osc, osc2, osc3, lfo, lp, g, ctx, noise, sg, bp, gear: 0, white, jit, scrG, jitG, sbp, sbp2,
       tw1, tw2, twG, hissG, hissBp, roarG, spool: 0, wasBoost: false, pdSub, pdF, wobG, ring, ringDepth, ringG, wob, ringMod };
   }
   // Blow-off valve: a sharp "pssh" of released air (bandpass noise sweeping down),
@@ -1433,7 +1724,7 @@ window.createGame = function createGame(api) {
     const ctx = api.audio();
     if (!ctx || !api.soundOn() || ctx.state !== 'running') return;
     const t0 = ctx.currentTime, out = ctx.createGain();
-    out.gain.value = 0.18 * v; out.connect(ctx.destination);
+    out.gain.value = 0.18 * v; out.connect((ctx.gameOut || ctx.destination));
     const nb = ctx.createBuffer(1, Math.floor(ctx.sampleRate * 0.35), ctx.sampleRate), d = nb.getChannelData(0);
     for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1);
     const n = ctx.createBufferSource(); n.buffer = nb;
@@ -1456,12 +1747,12 @@ window.createGame = function createGame(api) {
     bp.frequency.setValueAtTime(400, t); bp.frequency.exponentialRampToValueAtTime(2200, t + 0.45);
     const ng = ctx.createGain();
     ng.gain.setValueAtTime(0.0001, t); ng.gain.linearRampToValueAtTime(0.05, t + 0.25); ng.gain.exponentialRampToValueAtTime(0.0001, t + 0.8);
-    src.connect(bp).connect(ng).connect(ctx.destination);
+    src.connect(bp).connect(ng).connect((ctx.gameOut || ctx.destination));
     const o = ctx.createOscillator(); o.type = 'sine';
     o.frequency.setValueAtTime(220, t); o.frequency.exponentialRampToValueAtTime(440, t + 0.5);
     const g = ctx.createGain();
     g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(0.025, t + 0.15); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.7);
-    o.connect(g).connect(ctx.destination);
+    o.connect(g).connect((ctx.gameOut || ctx.destination));
     src.start(t); src.stop(t + 0.85); o.start(t); o.stop(t + 0.75);
   }
   // Release: a soft exhale, a little air easing out and the tone gliding back down
@@ -1480,7 +1771,7 @@ window.createGame = function createGame(api) {
     g.gain.setValueAtTime(peak * 0.5, t); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.5);
     o.connect(g);
     const pn = ctx.createStereoPanner(); pn.pan.value = rand(-0.1, 0.1);
-    ng.connect(pn); g.connect(pn); pn.connect(ctx.destination);
+    ng.connect(pn); g.connect(pn); pn.connect((ctx.gameOut || ctx.destination));
     src.start(t, Math.random() * 0.5); src.stop(t + 0.7); o.start(t); o.stop(t + 0.55);
   }
 
@@ -1506,14 +1797,17 @@ window.createGame = function createGame(api) {
       if (hf && el < REP_UP) {
         // lift a little, turn upright, set down: physics is held while this plays
         const t = el / REP_UP, e = t * t * (3 - 2 * t);
-        const gy = api.heightAt(hf.p0[0], hf.p0[2]) + COM_Y + 0.05;
+        const px = hf.p0[0] + hf.v0[0] * el, pz = hf.p0[2] + hf.v0[2] * el;
+        const gy = api.heightAt(px, pz) + COM_Y + 0.05;
         car.q = slerpQ(hf.q0, hf.q1, e);
-        car.pos = [hf.p0[0], hf.p0[1] + (gy - hf.p0[1]) * e + Math.sin(Math.PI * t) * 0.9, hf.p0[2]];
-        car.vel = [0, 0, 0]; car.angVel = [0, 0, 0];
+        car.pos = [px, hf.p0[1] + (gy - hf.p0[1]) * e + Math.sin(Math.PI * t) * 0.9, pz];
+        car.vel = hf.v0.slice(); car.angVel = [0, 0, 0];
         hf.placed = false;
       } else if (hf && !hf.placed) {
         hf.placed = true;
-        placeCar(hf.p0[0], hf.p0[2], hf.yaw);
+        const cam = car.camDir;
+        placeCar(hf.p0[0] + hf.v0[0] * REP_UP, hf.p0[2] + hf.v0[2] * REP_UP, hf.yaw);
+        car.vel = hf.v0.slice(); car.camDir = cam;
         car.healT = Math.min(car.healT, REP_DENT + REP_MARKS);
       }
     }
@@ -1584,7 +1878,7 @@ window.createGame = function createGame(api) {
     });
   }
 
-  // ---- Turbo pads (same placement as padAt() in the terrain shader)
+  // ---- Terrain hash (same as the shader's)
   function hashI(x, y) {
     let h = ((Math.imul(x >>> 0, 1597334673) ^ Math.imul(y >>> 0, 3812015801)) ^ TR.hseed) >>> 0;
     h = (Math.imul(h, 747796405) + 2891336453) >>> 0;
@@ -1737,7 +2031,7 @@ window.createGame = function createGame(api) {
     }
   }
 
-  const SP = 60, PAD_GAP = 16, PAD_LEN = 7, PAD_W = 3.4;
+  const SP = 60, PAD_LEN = 8, PAD_W = 5;
   function chainOf(k) {
     const kc = Math.floor(k / 3);
     if (k < 3 && k > -6) return null;
@@ -1751,9 +2045,12 @@ window.createGame = function createGame(api) {
     if (rk >= 0.16 && rk < 0.30) K = { L: 16, W: 7, LW: 12, D: 22, Ld: 30, type: 'big' };
     if ((rk >= 0.30 && rk < 0.50) || k === 1 || k === -1) K = { L: 16, W: 10, LW: 14, D: 16, Ld: 26, type: 'twisted' };
     if (rk >= 0.50 && rk < 0.64 && Math.abs(k) > 1) K = { L: 12, W: 7, LW: 12, D: 12, Ld: 26, type: 'hip' };
-    if (rk >= 0.64 && rk < 0.80 && Math.abs(k) > 1) K = { L: 40, W: 7, LW: 7, D: 0, Ld: 0, type: 'rollers' };
-    if ((rk >= 0.80 && Math.abs(k) > 1) || k === 2) K = { L: 18, W: 8, LW: 15, D: 18, Ld: 28, type: 'corkscrew' };
+    if (rk >= 0.64 && rk < 0.72 && Math.abs(k) > 1) K = { L: 40, W: 7, LW: 7, D: 0, Ld: 0, type: 'rollers' };
+    if ((rk >= 0.72 && Math.abs(k) > 1) || k === 2) K = { L: 18, W: 8, LW: 15, D: 18, Ld: 28, type: 'corkscrew' };
     if (k === 0) K = { L: 16, W: 7, LW: 12, D: 22, Ld: 30, type: 'big' };
+    // which way the face twists (+1 / -1: direction of the barrel roll it gives), 0 = flat
+    const fwd = hashI(k, 6043) < 0.75 ? 1 : -1;
+    K.tw = K.type === 'twisted' ? (hashI(k, 6067) < 0.5 ? 1 : -1) : K.type === 'corkscrew' ? -slotSide(k) * fwd : 0;
     K.LT = K.L;
     K.KT = K.L + K.D + K.Ld;
     return K;
@@ -1774,42 +2071,70 @@ window.createGame = function createGame(api) {
     let dx = tx * fwd + nx * side * 0.08, dz = tz * fwd + nz * side * 0.08; const dl = Math.hypot(dx, dz); dx /= dl; dz /= dl;
     return { ox: roadX(zc) + nx * side * off - dx * K.KT * 0.5, oz: zc + nz * side * off - dz * K.KT * 0.5, dx, dz };
   }
-  function padSlot(x, z, k) {
-    const ch = chainOf(k);
-    if (ch) {
-      if (ch.i !== 0) return null;
-      const zc = k * SP;
-      let tx = roadDX(zc), tz = 1; const tl = Math.hypot(tx, tz); tx /= tl; tz /= tl;
-      const nx = tz, nz = -tx, LT = 10 + 3.5 + 38, off = ROAD_HW + 3.5 + 5.6;
-      const ox = roadX(zc) + nx * ch.side * off - tx * LT * 0.5, oz = zc + nz * ch.side * off - tz * LT * 0.5;
-      const cx = ox - tx * (PAD_GAP + PAD_LEN / 2), cz = oz - tz * (PAD_GAP + PAD_LEN / 2);
-      const u = ((x - cx) * tx + (z - cz) * tz) / PAD_LEN, v = ((x - cx) * tz - (z - cz) * tx) / PAD_W;
-      return Math.abs(u) <= 0.5 && Math.abs(v) <= 0.5 ? [tx, tz] : null;
-    }
-    if (!kitSlot(k)) return null;
-    if (k !== 0 && hashI(k, 6071) > 0.55) return null;
-    const K = roadKit(k), F = kitFrame(k, K);
-    const cx = F.ox - F.dx * (PAD_GAP + PAD_LEN / 2), cz = F.oz - F.dz * (PAD_GAP + PAD_LEN / 2);
-    const u = ((x - cx) * F.dx + (z - cz) * F.dz) / PAD_LEN, v = ((x - cx) * F.dz - (z - cz) * F.dx) / PAD_W;
-    return Math.abs(u) <= 0.5 && Math.abs(v) <= 0.5 ? [F.dx, F.dz] : null;
+  // Ramps out in the open (mirror of bigRamp in the terrain shader): start of the face, direction
+  function openRamp(cx, cz) {
+    const r0 = hashI(cx + 101, cz + 7);
+    if (r0 >= 0.92 || hashI(cx + 211, cz + 97) > 0.3) return null;
+    const x = (cx + (hashI(cx + 9, cz + 1) - 0.5) * 0.3) * 80, z = (cz + (hashI(cx + 4, cz + 8) - 0.5) * 0.3) * 80;
+    if (Math.abs(roadSD(x, z)) < 42) return null;
+    const a = hashI(cx + 3, cz + 55) * TAU, dx = Math.sin(a), dz = Math.cos(a), rv = hashI(cx + 91, cz + 41);
+    const L = r0 < 0.16 ? (rv < 0.5 ? 36 : 49) : r0 < 0.28 ? 50 : r0 < 0.38 ? 40 : rv < 0.35 ? 43 : 49;   // kit lengths
+    const sd = hashI(cx + 77, cz + 3) < 0.5 ? 1 : -1;
+    const tw = r0 < 0.16 ? (rv < 0.5 ? 0 : -sd) : r0 >= 0.38 && rv >= 0.35 ? sd : 0;   // twisted faces: 15 m long, 10 m wide
+    return { ox: x - dx * L / 2, oz: z - dz * L / 2, dx, dz, tw, LT: 15, W: 10 };
   }
-  function padAt(x, z) {
-    const k = Math.floor(z / SP + 0.5);
-    for (let j = -1; j <= 1; j++) { const r = padSlot(x, z, k + j); if (r) return r; }
-    return null;
+  // ---- Turbo pads. Every ramp gets one lined up with its face, close enough to hit the lip at full boost but
+  // with room to straighten up. Roadside ramps get a second one in the lane, well before, aimed at the first.
+  const PAD_NEAR = 16, PAD_FAR = 62;   // m from the foot of the ramp to the pad's centre
+  let pads = [];
+  function updatePads() {
+    const px = car.pos[0], pz = car.pos[2], out = [];
+    const put = (id, x, z, dx, dz, far) => out.push({ id, x, z, dx, dz, far, d: Math.hypot(x - px, z - pz) });
+    const k0 = Math.round(pz / SP);
+    for (let k = k0 - 5; k <= k0 + 5; k++) {
+      const r = rampInfo(k);
+      if (!r) continue;
+      const x1 = r.ox - r.dx * PAD_NEAR, z1 = r.oz - r.dz * PAD_NEAR;
+      put('n' + k, x1, z1, r.dx, r.dz, false);
+      // in the lane on the ramp's side of the road
+      const zf = r.oz - r.dz * PAD_FAR, t = Math.hypot(roadDX(zf), 1), nx = 1 / t, nz = -roadDX(zf) / t;
+      const sd = Math.sign((r.ox - roadX(r.oz)) || 1) * ROAD_HW * 0.3;
+      const x2 = roadX(zf) + nx * sd, z2 = zf + nz * sd, l = Math.hypot(x1 - x2, z1 - z2);
+      put('f' + k, x2, z2, (x1 - x2) / l, (z1 - z2) / l, true);
+    }
+    const cx = Math.round(px / 80), cz = Math.round(pz / 80);
+    for (let j = -2; j <= 2; j++) for (let i = -2; i <= 2; i++) {
+      const r = openRamp(cx + i, cz + j);
+      if (r) put('o' + (cx + i) + ',' + (cz + j), r.ox - r.dx * PAD_NEAR, r.oz - r.dz * PAD_NEAR, r.dx, r.dz, false);
+    }
+    pads = out.sort((a, b) => a.d - b.d).slice(0, 20);
+    const u = new Float32Array(80).fill(1e6);
+    pads.forEach((p, i) => u.set([p.x, p.z, p.dx, p.dz], i * 4));
+    api.setPads(u);
   }
   function checkPads() {
+    updatePads();
     if (car.dead || state.mode !== 'playing' || !car.contacts) return;
-    const pd = padAt(car.pos[0], car.pos[2]);
-    if (pd && state.t - (car.padHitT ?? -9) > 1.2) {
-      car.padHitT = state.t;
-      car.padT = 1.3;                                   // forced boost burst
+    const v = Math.hypot(car.vel[0], car.vel[2]);
+    for (const p of pads) {
+      if (p.d > 5) break;   // sorted by distance
+      const rx = car.pos[0] - p.x, rz = car.pos[2] - p.z;
+      if (Math.abs(rx * p.dx + rz * p.dz) > PAD_LEN / 2 || Math.abs(rx * p.dz - rz * p.dx) > PAD_W / 2) continue;
+      if (car.padId === p.id && state.t - car.padHitT < 1.2) continue;
+      const along = car.vel[0] * p.dx + car.vel[2] * p.dz;
+      if (Math.abs(along) < v * 0.6) continue;           // only cutting across it
+      car.padId = p.id; car.padHitT = state.t;
+      car.padT = 1.3;                                    // forced boost burst
       car.boost = 100;
-      // a kick toward the ramp: adds speed along the pad direction (in the car's direction of travel)
-      const s = Math.sign(car.vel[0] * pd[0] + car.vel[2] * pd[1]) || 1;
-      car.vel[0] += pd[0] * s * 9; car.vel[2] += pd[1] * s * 9;
+      // a kick in the direction of travel; near the ramp it eases off when already very fast, so the
+      // jump still reaches the landing slope, and it takes out half of the sideways drift
+      const s = Math.sign(along) || 1, kick = s * (p.far ? 9 : clamp(38 - v, 3, 9));
+      const lat = s > 0 ? (car.vel[0] * p.dz - car.vel[2] * p.dx) * 0.5 : 0;
+      car.vel[0] += p.dx * kick - p.dz * lat; car.vel[2] += p.dz * kick + p.dx * lat;
       popup('TURBO!');
+      rumble(0.25, 0.7, 260);
       speedFx = Math.max(speedFx, 1);
+      break;
     }
   }
 
@@ -1836,6 +2161,8 @@ window.createGame = function createGame(api) {
     if (!engine) return;
     const e = engine;
     engine = null;
+    if (e.roll) for (const k of ['g', 'wg']) e.roll[k].gain.setTargetAtTime(0, e.ctx.currentTime, 0.05);
+    setTimeout(() => { for (const l of e.loops || []) l.src.stop(); if (e.roll) { e.roll.src.stop(); e.roll.wind.stop(); } }, 600);
     e.g.gain.setTargetAtTime(0, e.ctx.currentTime, 0.1);
     e.sg.gain.setTargetAtTime(0, e.ctx.currentTime, 0.05);
     e.scrG.gain.setTargetAtTime(0, e.ctx.currentTime, 0.05);
@@ -1857,20 +2184,60 @@ window.createGame = function createGame(api) {
     let gi = engine.gear;
     while (gi < GEARS.length - 1 && sp > GEARS[gi] * 0.95) gi++;
     while (gi > 0 && sp < GEARS[gi - 1] * 0.7) gi--;
+    const shifted = gi - engine.gear;
     engine.gear = gi;
     const lo = gi ? GEARS[gi - 1] * 0.6 : 0;
     const frac = Math.min(1, Math.max(0, (sp - lo) / (GEARS[gi] - lo)));
     const airborne = !car.contacts;
     const rev = airborne && gas ? 1 : Math.min(1, frac * 0.85 + gas * 0.15);
-    const f = car.dead ? 0 : 34 + rev * 70;              // firing fundamental, Hz
     const t = engine.ctx.currentTime;
-    engine.osc.frequency.setTargetAtTime(f, t, 0.06);
-    engine.osc2.frequency.setTargetAtTime(f * 0.5, t, 0.06);
-    engine.osc3.frequency.setTargetAtTime(f * 2.01, t, 0.06);
-    engine.lfo.frequency.setTargetAtTime(f / 4, t, 0.06);
-    engine.lp.frequency.setTargetAtTime(170 + rev * 380 + gas * 220, t, 0.08);
     const on = api.soundOn() && !car.dead;
-    if (!(engine.duckUntil > t)) engine.g.gain.setTargetAtTime(on ? 0.11 + gas * 0.07 : 0, t, 0.1);   // not while ducked under a crash
+    engineLoops(engine); rollLoop(engine);
+    // crankshaft inertia: revs climb fast under throttle, faster still in the air, and fall more slowly
+    const now = performance.now(), dtE = Math.min(0.1, (now - (engine.last || now)) / 1000);
+    engine.last = now;
+    const want = car.dead ? 0 : rev;
+    engine.rpm = (engine.rpm || 0) + (want - (engine.rpm || 0)) * (1 - Math.exp(-dtE * (want > (engine.rpm || 0) ? 7 : shifted ? 30 : 4.5)));
+    const slowF = Math.max(0.45, Math.sqrt(timeK));     // drops with slow motion
+    const limiter = airborne && gas && engine.rpm > 0.94 ? 0.96 + 0.04 * Math.sign(Math.sin(now * 0.09)) : 1;   // bouncing off the rev limiter
+    const f = (30 + Math.pow(engine.rpm, 1.1) * 138) * limiter * slowF;                                   // firing frequency, Hz
+    engine.load = (engine.load || 0) + (gas - (engine.load || 0)) * (1 - Math.exp(-dtE * 12));
+    const load = engine.load, boostK = car.boosting ? 1 : 0;
+    if (engine.loops) {
+      const L = engine.loops, x = Math.log(f / ENG_PITCH / slowF);
+      L.forEach((l, i) => {
+        const a = i ? Math.log(L[i - 1].f) : -9, b = Math.log(l.f), c = i < L.length - 1 ? Math.log(L[i + 1].f) : 99;
+        const w = x < b ? (i ? clamp((x - a) / (b - a), 0, 1) : 1) : (i < L.length - 1 ? clamp((c - x) / (c - b), 0, 1) : 1);
+        l.g.gain.setTargetAtTime(Math.sin(w * Math.PI / 2), t, 0.03);
+        l.src.playbackRate.setTargetAtTime(f / l.f, t, 0.025);
+      });
+      // throttle opens the sound up; lifting off makes it dull and quiet
+      engine.tone.frequency.setTargetAtTime(500 + engine.rpm * 1500 + load * (1400 + engine.rpm * 5200) + boostK * 1500, t, 0.05);
+      if (shifted > 0 && gas && on) {        // gear change: the drive cuts for an instant, then bites again
+        const c = engine.cut.gain;
+        c.cancelScheduledValues(t); c.setTargetAtTime(0.25, t, 0.012); c.setTargetAtTime(1.15, t + 0.09, 0.02); c.setTargetAtTime(1, t + 0.2, 0.08);
+      }
+      if (engine.wasGas && !gas && engine.rpm > 0.55 && on) {
+        const n = 2 + Math.floor(Math.random() * 4);
+        for (let k = 0, at = t + 0.08; k < n; k++, at += rand(0.05, 0.16)) exhaustPop(engine, at, rand(0.25, 0.6) * engine.rpm);
+      }
+      engine.wasGas = gas;
+      engine.syn.gain.setTargetAtTime(0.09 + 0.05 * load, t, 0.1);
+    }
+    engine.osc.frequency.setTargetAtTime(f, t, 0.03);
+    engine.osc2.frequency.setTargetAtTime(f * 0.5, t, 0.03);
+    engine.osc3.frequency.setTargetAtTime(f * 2.01, t, 0.03);
+    engine.lfo.frequency.setTargetAtTime(f / 4, t, 0.06);
+    engine.lp.frequency.setTargetAtTime(engine.loops ? 160 : 170 + rev * 380 + gas * 220, t, 0.08);
+    if (!(engine.duckUntil > t)) engine.g.gain.setTargetAtTime(on ? 0.3 + 0.12 * engine.rpm + load * (0.22 + 0.16 * engine.rpm) + boostK * 0.08 : 0, t, 0.06);   // not while ducked under a crash
+    if (engine.roll) {
+      const r = engine.roll, onRoad = Math.abs(roadSD(car.pos[0], car.pos[2])) < ROAD_HW, k = on && car.contacts ? Math.min(1, sp / 28) * car.contacts / 4 : 0;
+      r.g.gain.setTargetAtTime(k * (onRoad ? 0.16 : 0.42), t, 0.06);
+      r.lp.frequency.setTargetAtTime((onRoad ? 380 : 1800) + sp * (onRoad ? 14 : 130), t, 0.08);
+      r.src.playbackRate.setTargetAtTime((0.7 + Math.min(0.55, sp / 80)) * slowF, t, 0.1);
+      r.wg.gain.setTargetAtTime(on ? Math.min(0.07, sp * sp / 45000) : 0, t, 0.15);
+      r.wf.frequency.setTargetAtTime(300 + sp * 14, t, 0.15);
+    }
     const scrub = Math.min(1, slipAmount * slipAmount) * Math.min(1, sp / 6);
     // real tire screech recording, looped on its sustained middle part
     if (!engine.skid && api.rec('skid1')) {
@@ -1879,7 +2246,7 @@ window.createGame = function createGame(api) {
       src.loopStart = 0.35; src.loopEnd = 1.05;
       const g = ctx.createGain(); g.gain.value = 0;
       const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 6000;
-      src.connect(lp).connect(g).connect(ctx.destination);
+      src.connect(lp).connect(g).connect((ctx.gameOut || ctx.destination));
       src.start(0, 0.35);
       engine.skid = { src, g };
     }
@@ -1976,7 +2343,7 @@ window.createGame = function createGame(api) {
     const limiter = ctx.createDynamicsCompressor();
     limiter.threshold.value = -3; limiter.knee.value = 0; limiter.ratio.value = 20; limiter.attack.value = 0.001; limiter.release.value = 0.12;
     const out = ctx.createGain(); out.gain.value = 0.85;
-    drive.connect(glue).connect(limiter).connect(out).connect(ctx.destination);
+    drive.connect(glue).connect(limiter).connect(out).connect((ctx.gameOut || ctx.destination));
     const slap = ctx.createConvolver(); slap.buffer = makeIR(ctx, 0.7, 7, [[0.018, 0.5], [0.041, 0.3]]);
     const hall = ctx.createConvolver(); hall.buffer = makeIR(ctx, 3.2, 1.6, [[0.023, 0.45], [0.057, 0.35], [0.093, 0.25], [0.141, 0.18]]);
     const sg = ctx.createGain(); sg.gain.value = 0.35;
@@ -2185,7 +2552,7 @@ window.createGame = function createGame(api) {
     g.gain.setValueAtTime(0.0001, t0);
     g.gain.exponentialRampToValueAtTime(vol, t0 + duration * 0.7);
     g.gain.exponentialRampToValueAtTime(0.0001, t0 + duration);
-    osc.connect(g).connect(ctx.destination);
+    osc.connect(g).connect((ctx.gameOut || ctx.destination));
     osc.start(t0);
     osc.stop(t0 + duration + 0.05);
   }
@@ -2227,7 +2594,7 @@ window.createGame = function createGame(api) {
     }
     if (!kitSlot(k)) return null;
     const K = roadKit(k), F = kitFrame(k, K);
-    return { ox: F.ox, oz: F.oz, dx: F.dx, dz: F.dz, LT: K.LT, KT: K.KT, type: K.type };
+    return { ox: F.ox, oz: F.oz, dx: F.dx, dz: F.dz, LT: K.LT, KT: K.KT, type: K.type, W: K.W, tw: K.tw };
   }
   function aiPlace(x, z, yaw, speed) {
     withAI(() => {
@@ -2237,6 +2604,17 @@ window.createGame = function createGame(api) {
       car.boost = 100;
     });
     ai.trick = null; ai.stuckT = 0; ai.revT = 0; ai.flipT = 0; ai.goal = null; ai.plan = null; ai.lastPos = aiCar.pos.slice();
+  }
+  // Rival car on / off (settings menu). Off: parked far below the world, not simulated or drawn.
+  let rivalOn = true;
+  function rivalActive() {
+    const want = !api.rival || api.rival();
+    if (want !== rivalOn) {
+      rivalOn = want;
+      if (want) aiTeleport();
+      else { aiCar.pos = [1e6, -1e4, 1e6]; aiCar.vel = [0, 0, 0]; aiCar.angVel = [0, 0, 0]; }
+    }
+    return rivalOn;
   }
   function aiTeleport() {
     // behind the player and off to one side: the chase camera looks forward, so it pops in unseen
@@ -2265,6 +2643,7 @@ window.createGame = function createGame(api) {
     ai.planT = 0;
   }
   function aiBlast(x, z, power) {
+    if (!rivalOn) return;
     const dx = aiCar.pos[0] - x, dz = aiCar.pos[2] - z, d = Math.hypot(dx, dz);
     const R = 9 + 3 * Math.min(3, power || 1);
     if (d > R || d < 1e-3) return;
@@ -2371,7 +2750,7 @@ window.createGame = function createGame(api) {
     }
   }
   function updateAI(dt) {
-    if (dt <= 0) return;
+    if (!rivalActive() || dt <= 0) return;
     const dPlayer = aiDrive(dt);
     const n = Math.ceil(dt / (1 / 120));
     for (let i = 0; i < n; i++) {
@@ -2407,9 +2786,10 @@ window.createGame = function createGame(api) {
     }
     if (dPlayer > 70 || !isFinite(aiCar.pos[1]) || aiCar.pos[1] < aiH(aiCar.pos[0], aiCar.pos[2]) - 3) aiTeleport();
   }
-  { const det = api.detonate; api.detonate = (x, z, power, ...rest) => { aiBlast(x, z, power); petBlast(x, z, power); return det(x, z, power, ...rest); }; }
+  { const det = api.detonate; api.detonate = (x, z, power, ...rest) => { aiBlast(x, z, power); petBlast(x, z, power); { const q = (power || 1) * 22 / (Math.hypot(x - car.pos[0], z - car.pos[2]) + 14); if (q > 0.15) rumble(q, q * 0.6, 160 + 260 * Math.min(1, q)); } return det(x, z, power, ...rest); }; }
   const AI_PAINT = [0.03, 0.16, 0.55, 1.1];
   function drawAI(draws) {
+    if (!rivalOn) return;
     const W = M.multiply(M.multiply(trs(aiCar.pos, aiCar.q, [1, 1, 1]), trs([0, -COM_Y, 0], Q_ID, [1, 1, 1])), ROOT);
     const off = [0, 0, 0, 0];
     for (const node of api.carModel) {
@@ -2508,7 +2888,7 @@ window.createGame = function createGame(api) {
     const pn = ctx.createStereoPanner();
     const h = car.heading, hl = Math.hypot(h[0], h[2]) || 1;
     pn.pan.value = clamp(((p.pos[0] - car.pos[0]) * h[2] - (p.pos[2] - car.pos[2]) * h[0]) / hl / Math.max(6, d), -0.8, 0.8);
-    src.connect(g).connect(pn).connect(ctx.destination);
+    src.connect(g).connect(pn).connect((ctx.gameOut || ctx.destination));
     const off = opts.offset ?? cfg[1], dur = opts.dur;
     if (dur) src.start(now + (opts.delay || 0), off, dur); else src.start(now + (opts.delay || 0), off);
   }
@@ -2532,6 +2912,33 @@ window.createGame = function createGame(api) {
       if (voiced === 0) petSfx('pet_fall', p, 1, { delay: 0.12, gap: 0.8 });
       else if (voiced < 3) squeak(p, 0.8, 0.05 + voiced * 0.13);
       voiced++;
+    }
+  }
+  // Blast waves: when the ring reaches an animal it is bowled over, or, further out, shoved and scared off.
+  // (right next to the explosion, petBlast has already sent it flying)
+  function petShocks() {
+    for (const s of api.shocks()) {
+      if (!s.R || s.R > 90) continue;
+      if (!s.pets) s.pets = new Set();
+      let voiced = 0;
+      for (const p of pets) {
+        if (s.pets.has(p)) continue;
+        const dx = p.pos[0] - s.x, dz = p.pos[2] - s.z, d = Math.hypot(dx, dz);
+        if (d > s.R || d < 1e-3) continue;
+        s.pets.add(p);
+        if (p.mode === 'tumble' || p.frozen) continue;
+        const ux = dx / d, uz = dz / d, k = s.size * (0.6 + 0.8 * s.k) * 28 / (28 + d) / Math.max(0.8, p.s || 1);
+        if (k > 0.75) {                                     // off its feet, rolling away from the blast
+          p.pos[1] += 0.1;
+          petKnock(p, add(p.vel, [ux * 6.5 * k, 2 + 2.6 * k, uz * 6.5 * k]), 4 + 4 * k);
+          p.flee = 4;
+        } else if (k > 0.3) {                               // staggers, then runs
+          p.pos[0] += ux * 0.35 * k; p.pos[2] += uz * 0.35 * k;
+          p.flee = Math.max(p.flee || 0, 2 + 3 * k); p.want = Math.atan2(ux, uz);
+        } else continue;
+        if (voiced < 2) squeak(p, 0.7, 0.05 + voiced * 0.12);
+        voiced++;
+      }
     }
   }
   function petHit(p, C) {
@@ -2636,6 +3043,7 @@ window.createGame = function createGame(api) {
   }
   function updatePets(dt) {
     if (dt <= 0) return;
+    petShocks();
     petTimer -= dt;
     if (petTimer <= 0 && pets.length < PET_MAX) { petSpawn(); petTimer = rand(0.4, 1.6); }
     for (let i = pets.length - 1; i >= 0; i--) {
@@ -2798,6 +3206,7 @@ window.createGame = function createGame(api) {
   }
 
   function update(dt) {
+    pollPad();
     // Physics substeps
     car.bodyTouch = {};
     if (dt > 0) {
@@ -2878,7 +3287,7 @@ window.createGame = function createGame(api) {
     // Distant bombardment on the horizon, mostly in front of the camera
     state.farTimer -= dt;
     if (state.farTimer <= 0) {
-      state.farTimer = rand(6, 12);
+      state.farTimer = rand(9, 16);
       const base = Math.atan2(car.camDir[0], car.camDir[2]);
       const a = base + rand(-1.1, 1.1);
       const r = rand(220, 650);
@@ -2906,7 +3315,7 @@ window.createGame = function createGame(api) {
       state.score = state.t * 10 + state.bonus;
       state.spawnTimer -= dt;
       if (state.spawnTimer <= 0) {
-        state.spawnTimer = rand(2.2, 4.2);
+        state.spawnTimer = rand(3.5, 6);
         sceneryExplosion();
       }
     }
@@ -3074,6 +3483,7 @@ window.createGame = function createGame(api) {
   let fpsN = 0, fpsT = 0;
   // Jump meter: live distance from the takeoff point while airborne, frozen result after the landing
   const jumpMeter = { el: null, result: null };
+  const meterText = (mult, d) => `${mult > 0 ? `<span class="jm-n">×${mult.toFixed(1)}</span> ` : ''}<span>${d.toFixed(1)}<small> m</small></span>`;
   try { state.bestJump = +(localStorage.getItem('boomrun.bestJump') || 0); } catch (e) { /* storage blocked */ }
   function updateJumpMeter(dt) {
     if (!jumpMeter.el) {
@@ -3087,7 +3497,8 @@ window.createGame = function createGame(api) {
     const best = state.bestJump ? `record ${state.bestJump.toFixed(1)} m` : '';
     if (a && a.t > 0.25 && a.landing === undefined && !car.grounded) {
       const d = Math.hypot(car.pos[0] - a.x0, car.pos[2] - a.z0);
-      jumpMeter.len.innerHTML = `${d.toFixed(1)}<small> m</small>`;
+      const { mult } = countTurns(a);   // live: "×1.4 31.4 m"
+      jumpMeter.len.innerHTML = meterText(mult, d);
       jumpMeter.sub.textContent = `↑ ${(a.hmax || 0).toFixed(1)} m · ${a.t.toFixed(1)} s`;
       jumpMeter.best.textContent = best;
       el.className = 'on' + (state.bestJump && d > state.bestJump ? ' rec' : '');
@@ -3097,19 +3508,28 @@ window.createGame = function createGame(api) {
       r.t -= dt;
       if (r.shown !== true) {
         r.shown = true;
-        if (r.ok) jumpMeter.len.innerHTML = `${r.len.toFixed(1)}<small> m</small>`;
+        if (r.ok) jumpMeter.len.innerHTML = meterText(r.mult, r.len);
         else jumpMeter.len.innerHTML = 'X';
         jumpMeter.sub.textContent = r.ok ? 'jump length' : 'not counted';
         jumpMeter.best.textContent = best;
         el.className = 'on ' + (r.ok ? (r.len >= state.bestJump - 1e-3 ? 'rec done' : 'done') : 'fail');
       }
       if (r.t <= 0) el.className = '';
-    } else if (el.className && !(jumpMeter.result && jumpMeter.result.t > 0)) {
+    } else if (el.classList.contains('on') && !(jumpMeter.result && jumpMeter.result.t > 0)) {
       el.className = '';
     }
   }
   function updateHud(dt) {
     updateJumpMeter(dt);
+    // In slow motion the meter moves to the side, stacked in a column, out of the shot. It stays there
+    // until it fades, so it doesn't hop back to the middle on landing.
+    if (jumpMeter.el) {
+      // (it blinks off for a moment between touchdown and the result: not a real fade)
+      jumpMeter.off = jumpMeter.el.classList.contains('on') ? 0 : (jumpMeter.off || 0) + dt;
+      if (bars.classList.contains('on')) jumpMeter.side = true;
+      else if (jumpMeter.off > 0.6) jumpMeter.side = false;
+      jumpMeter.el.classList.toggle('side', !!jumpMeter.side);
+    }
     if (hudEl.hidden) return;
     // fps meter: real frames per second, refreshed twice a second
     fpsN++; fpsT += performance.now() - (updateHud.last || performance.now()); updateHud.last = performance.now();
@@ -3208,14 +3628,17 @@ window.createGame = function createGame(api) {
       }
       return true;
     };
-    const dist = 9 + sp * 0.25;
+    // flying through the blast: film from outside the fireball
+    const through = !!blast && Math.hypot(blast[0] - mid[0], blast[1] - mid[2]) < 26;
+    const dist = through ? 34 : 9 + sp * 0.25;
     let eye = null;
     for (const ss of [s, -s]) {
-      for (const [dd, back] of [[dist, 4], [dist * 1.4, 2], [dist * 0.8, 7]]) {
+      // (ahead of a blast it flies through, to catch the car bursting out of the flames)
+      for (const [dd, back] of through ? [[dist * 0.8, -20], [dist, -10], [dist * 1.3, 0]] : [[dist, 4], [dist * 1.4, 2], [dist * 0.8, 7]]) {
         for (const lift of [0, 2, 4.5]) {
           const ex = mid[0] + side[0] * ss * dd - dir[0] * back, ez = mid[2] + side[2] * ss * dd - dir[2] * back;
           const e = [ex, Math.max(api.heightAt(ex, ez) + 0.9, mid[1] - 2.5) + lift, ez];
-          if (!eye && clear(e)) eye = e;
+          if (!eye && clear(e) && (!through || Math.hypot(e[0] - blast[0], e[2] - blast[1]) > 25)) eye = e;
         }
       }
     }
@@ -3239,7 +3662,12 @@ window.createGame = function createGame(api) {
     if (!cine && state.cineReq !== undefined && car.air && state.mode === 'playing' && car.air.t > 0.05 && (keys.enter || touch.hand)) {
       const { tRem } = predictAir();
       state.cineReq = undefined;
-      if (tRem > 0.35) startCine();
+      if (tRem > 0.35) { startCine(); if (cine) cine.manual = true; }
+    }
+    // Big jumps start one on their own, once per jump
+    if (!cine && car.air && !car.air.autoCine && state.mode === 'playing' && cineCooldown <= 0 && !keys.enter && car.air.t > 0.12 && car.air.t < 0.6) {
+      const { tRem } = predictAir();
+      if (tRem + car.air.t > 1.4 && Math.hypot(car.vel[0], car.vel[2]) > 10) { car.air.autoCine = true; startCine(); }
     }
     if (cine) {
       cine.t += realDt;
@@ -3247,8 +3675,8 @@ window.createGame = function createGame(api) {
         const p = cine.pet;
         if (cine.landed < 0 && cine.t > 0.3 && (p.bounces >= 1 || p.mode !== 'tumble')) cine.landed = cine.t;
       } else if (!car.air && cine.landed < 0) cine.landed = cine.t;
-      // Enter held = slow motion: letting go mid-air ends the replay straight away
-      const released = state.cineRelease && !cine.pet && cine.landed < 0;
+      // Replay started with Enter: letting go mid-air ends it straight away (automatic ones play through)
+      const released = state.cineRelease && cine.manual && cine.landed < 0;
       state.cineRelease = false;
       const ending = released || (cine.landed >= 0 && cine.t - cine.landed > (cine.pet ? 0.9 : 0.5)) || cine.t > (cine.pet ? 4.5 : 6) || state.mode !== 'playing'
         || (cine.pet && !pets.includes(cine.pet));
@@ -3262,7 +3690,7 @@ window.createGame = function createGame(api) {
     }
     // Enter held anywhere else (on the ground, or after the replay ended): plain slow motion with the
     // normal chase camera, for as long as it's held
-    const holdSlow = !cine && keys.enter && state.mode === 'playing';
+    const holdSlow = !cine && !!keys.enter && state.mode === 'playing';   // a real boolean: toggle(x, undefined) flips every frame
     if (!cine) bars.classList.toggle('on', holdSlow);
     // slow motion eases in and out
     const want = (cine && cine.landed < 0) || holdSlow ? 0.3 : 1;
@@ -3564,10 +3992,38 @@ window.createGame = function createGame(api) {
   }
 
   // Uniform slots 160..199: 8 warnings (x, z, radius, progress), car shadow, game params
+  // Shadows of torn-off parts on the ground: the box of each part projected along the sun, as a soft ellipse
+  const PART_MAX = 32;
+  function partShadows(u) {
+    u[391] = 0;
+    if (!loose.length) return;
+    const S = window.SKY.lit().sun, sy = Math.max(S[1], 0.4), kx = S[0] / sy, kz = S[2] / sy;
+    const near = loose.length > PART_MAX
+      ? loose.slice().sort((a, b) => Math.hypot(a.pos[0] - car.pos[0], a.pos[2] - car.pos[2]) - Math.hypot(b.pos[0] - car.pos[0], b.pos[2] - car.pos[2])).slice(0, PART_MAX) : loose;
+    let x0 = 1e9, x1 = -1e9, z0 = 1e9, z1 = -1e9, n = 0;
+    for (const b of near) {
+      const h = Math.max(0, b.pos[1] - b.r - api.heightAt(b.pos[0], b.pos[2]));
+      if (h > 9) continue;
+      const blur = 0.03 + h * 0.05;
+      let xx = blur * blur, xz = 0, zz = xx;
+      const axis = (a) => { const px = a[0] - a[1] * kx, pz = a[2] - a[1] * kz; xx += px * px; xz += px * pz; zz += pz * pz; };
+      if (b.kind === 'wheel') { const r = WHEEL_R * 0.8; axis([r, 0, 0]); axis([0, r, 0]); axis([0, 0, r]); }
+      else {
+        const m = b.kind === 'ub' ? b.rel : trs([0, 0, 0], b.rot0, b.size);
+        for (let c = 0; c < 12; c += 4) axis(scale(qRot(b.q, [m[c], m[c + 1], m[c + 2]]), 0.58));
+      }
+      const x = b.pos[0] - kx * (h + b.r), z = b.pos[2] - kz * (h + b.r), det = Math.max(xx * zz - xz * xz, 1e-8), R = Math.sqrt(xx + zz) * 1.6;
+      u.set([x, z, 0.72 * Math.exp(-h * 0.28), Math.min(0.75, 0.22 + h * 0.2), zz / det, -xz / det, xx / det, 0], 392 + n * 8);
+      n++;
+      x0 = Math.min(x0, x - R); x1 = Math.max(x1, x + R); z0 = Math.min(z0, z - R); z1 = Math.max(z1, z + R);
+    }
+    if (n) u.set([(x0 + x1) / 2, (z0 + z1) / 2, Math.hypot(x1 - x0, z1 - z0) / 2, n], 388);
+  }
   function fillUniforms(u) {
     u.fill(0, 160, 236);
+    partShadows(u);
     petUniforms(u);
-    { const hA = Math.max(0, aiCar.pos[1] - COM_Y - aiCar.groundH);
+    if (rivalOn) { const hA = Math.max(0, aiCar.pos[1] - COM_Y - aiCar.groundH);
       u.set([aiCar.pos[0], aiCar.pos[2], Math.atan2(aiCar.heading[0], aiCar.heading[2]), 0.85 * Math.exp(-hA * 0.4)], 200); }
     state.bombs.slice(0, MAX_BOMBS).forEach((b, i) => {
       u.set([b.x, b.z, b.radius, clamp(b.t / b.fuse, 0, 1)], 160 + i * 4);
@@ -3582,7 +4038,7 @@ window.createGame = function createGame(api) {
 
   // No start screen: drop straight into the game once the engine is set up
   setTimeout(start, 0);
-  window.__boomCar = { roadSD, loopAt, pets, petBlast, rampInfo, ai, aiCar, aiWheels, AIN, car, wheels, HULL, state, dents, dentFromWorld, api, placeCar, instances: () => instances(), desertAt, weeds, wreckCar };   // debug handle (console inspection)
+  window.__boomCar = { pads: () => pads, roadSD, loopAt, pets, petBlast, rampInfo, ai, aiCar, aiWheels, AIN, car, wheels, HULL, state, dents, dentFromWorld, api, placeCar, instances: () => instances(), desertAt, weeds, wreckCar };   // debug handle (console inspection)
 
   return {
     update,

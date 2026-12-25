@@ -8,8 +8,18 @@
 // Per frame: curl -> forces (buoyancy, vorticity confinement, blast) -> self-advect velocity
 //            -> divergence -> Jacobi pressure -> project -> advect scalars + combustion -> low-res copy
 (() => {
-  const { COMMON, LIGHTING, FULLSCREEN_VS, CLOUDS } = window.SHADERS.lib;
+  const { COMMON, LIGHTING, FULLSCREEN_VS, CLOUDS, HEIGHT } = window.SHADERS.lib;
 
+  // Explosion model: five techniques, each switchable while playing (bit mask, see BOOM_LOOKS in main.js;
+  // `?boom=classic` starts with none of them).
+  const ALGO = {
+    sharp: 1,    // MacCormack advection (Selle et al. 2008): second order, keeps the billows sharp
+    fire: 2,     // burning gas expands (Feldman et al. 2003), burns slower where oxygen is short, soot burns off in
+                 // hot lean gas (after Nielsen et al. 2022), radiative cooling in T^4
+    detail: 4,   // detail noise carried by the gas (Neyret 2003, "Advected Textures")
+    light: 8,    // fire light diffusing through the smoke (Stam 1995), sun light in scattering octaves (Wrenninge et al. 2013)
+    colour: 16,  // flame colour from Planck's law
+  };
   const SIM_COMMON = /* wgsl */ `
 struct Sim {
   dims: vec3f, dt: f32,
@@ -18,7 +28,7 @@ struct Sim {
   wind: vec3f, emitterCount: f32,
   domainMin: vec3f, burn: f32,
   em: array<vec4f, 16>,   // per emitter: [pos.xyz, radius], [age, fuel, soot, blastSpeed]
-  trailInfo: vec4f,       // x = number of trail segments this frame
+  trailInfo: vec4f,       // x = number of trail segments this frame, yz = restart carried noise coordinates A / B, w = techniques in use (bit mask)
   tr: array<vec4f, 32>,   // per segment: [p0.xyz, radius], [p1.xyz, soot amount]
   ex: array<vec4f, 8>,    // per emitter style: [heat, dirt, vertical stretch, ring dust]
   car: array<vec4f, 3>,   // [pos.xyz, active], [vel.xyz, 0], [forward.xz, 0, 0]
@@ -26,6 +36,7 @@ struct Sim {
 };
 @group(0) @binding(0) var<uniform> S: Sim;
 
+fn algo(bit: u32) -> bool { return (u32(S.trailInfo.w + 0.5) & bit) != 0u; }
 fn dimsI() -> vec3i { return vec3i(S.dims); }
 fn clampC(c: vec3i) -> vec3i { return clamp(c, vec3i(0), dimsI() - vec3i(1)); }
 fn outside(c: vec3i) -> bool { return any(c < vec3i(0)) || any(c >= dimsI()); }
@@ -41,6 +52,17 @@ fn vnoise3(x: vec3f) -> f32 {
         mix(hash3(i + vec3f(0.0, 1.0, 0.0)), hash3(i + vec3f(1.0, 1.0, 0.0)), u.x), u.y),
     mix(mix(hash3(i + vec3f(0.0, 0.0, 1.0)), hash3(i + vec3f(1.0, 0.0, 1.0)), u.x),
         mix(hash3(i + vec3f(0.0, 1.0, 1.0)), hash3(i + vec3f(1.0, 1.0, 1.0)), u.x), u.y), u.z);
+}
+`;
+
+  // Colour from Planck's law at 610 / 550 / 465 nm, relative to red at 2400 K (green and blue slightly
+  // lowered, to suit the tone mapping): deep red, orange, then yellow-white. The brightness range is compressed (the real one spans far more than a screen can show).
+  const BLACKBODY = /* wgsl */ `
+fn blackbody(temp: f32) -> vec3f {
+  let T = min(850.0 + temp * 680.0, 2900.0);
+  let x = 1.0 / T - 1.0 / 2400.0;
+  let chroma = vec3f(1.0, 0.47 * exp(-2573.0 * x), 0.12 * exp(-7355.0 * x));
+  return chroma * exp(-23587.0 * 0.6 * x) * smoothstep(0.12, 0.6, temp);
 }
 `;
 
@@ -76,7 +98,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   let s = textureLoad(scal, c, 0);
 
   // Buoyancy: hot gas rises, soot and dust weigh it down
-  v.y += dt * (S.buoyancy * s.g - S.weight * (s.r * 0.25 + s.a));
+  v.y += dt * (S.buoyancy * select(1.0, 1.5, algo(2u)) * s.g - S.weight * (s.r * 0.25 + s.a));
 
   // Vorticity confinement: re-injects the small swirls numerical diffusion kills.
   // This is what produces the rolling, cauliflower (pyroclastic) billows.
@@ -87,7 +109,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   if (len > 1e-5) {
     let w = textureLoad(curlTex, c, 0).xyz;
     let presence = saturate((s.r + s.a) * 2.0 + s.g);
-    v += dt * S.vort * S.cellSize * cross(eta / len, w) * (0.35 + presence);
+    v += dt * S.vort * select(1.0, 0.6, algo(1u)) * S.cellSize * cross(eta / len, w) * (0.35 + presence);
   }
 
   // Ambient wind (horizontal relaxation)
@@ -159,6 +181,105 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
 }
 `;
 
+  // Second half of MacCormack: go back along the flow from the first-order result, compare with the
+  // original, add half the error, and stay within the range of the cells the value came from.
+  const MACCORMACK_FN = /* wgsl */ `
+fn macCormack(src: texture_3d<f32>, hat: texture_3d<f32>, samp: sampler, c: vec3i, v: vec3f) -> vec4f {
+  let h = textureLoad(hat, c, 0);
+  let shift = S.dt * v / S.cellSize;
+  let here = vec3f(c) + 0.5;
+  let back = here - shift;
+  let fwd = here + shift;
+  // near the walls the round trip leaves the grid: keep the first-order value
+  if (any(back < vec3f(1.0)) || any(back > S.dims - 1.0) || any(fwd < vec3f(1.0)) || any(fwd > S.dims - 1.0)) { return h; }
+  let r = h + 0.5 * (textureLoad(src, c, 0) - textureSampleLevel(hat, samp, fwd / S.dims, 0.0));
+  let b = vec3i(floor(back - 0.5));
+  var lo = vec4f(1e9);
+  var hi = vec4f(-1e9);
+  for (var i = 0; i < 8; i++) {
+    let q = textureLoad(src, clampC(b + vec3i(i & 1, (i >> 1) & 1, i >> 2)), 0);
+    lo = min(lo, q);
+    hi = max(hi, q);
+  }
+  return clamp(r, lo, hi);
+}
+`;
+
+  const correctVel = SIM_COMMON + MACCORMACK_FN + /* wgsl */ `
+@group(0) @binding(1) var src: texture_3d<f32>;
+@group(0) @binding(2) var hat: texture_3d<f32>;
+@group(0) @binding(3) var samp: sampler;
+@group(0) @binding(4) var dst: texture_storage_3d<rgba16float, write>;
+@compute @workgroup_size(4, 4, 4)
+fn main(@builtin(global_invocation_id) id: vec3u) {
+  let c = vec3i(id);
+  if (outside(c)) { return; }
+  var q = macCormack(src, hat, samp, c, textureLoad(src, c, 0).xyz);
+  if (c.y == 0) { q.y = max(q.y, 0.0); }
+  textureStore(dst, c, q);
+}
+`;
+
+  const COMBUSTION_FN = /* wgsl */ `
+const SWELL = 0.22;   // volume gained per unit of fuel burnt
+// Fuel burnt per second. The fuel-rich core lacks oxygen, so it burns from the outside in.
+fn burnRate(fuel: f32, temp: f32) -> f32 {
+  let air = mix(1.0, 0.3, saturate(fuel * 0.8));
+  return min(fuel / max(S.dt, 1e-3), S.burn * air * smoothstep(0.15, 0.45, temp));
+}
+`;
+
+  // Noise coordinates carried by the gas, on the half-resolution grid: displacement of each parcel since the
+  // last restart. Two sets restart in turn, each while the other one is showing.
+  const carry = SIM_COMMON + /* wgsl */ `
+@group(0) @binding(1) var vel: texture_3d<f32>;
+@group(0) @binding(2) var srcA: texture_3d<f32>;
+@group(0) @binding(3) var srcB: texture_3d<f32>;
+@group(0) @binding(4) var samp: sampler;
+@group(0) @binding(5) var dstA: texture_storage_3d<rgba16float, write>;
+@group(0) @binding(6) var dstB: texture_storage_3d<rgba16float, write>;
+@compute @workgroup_size(4, 4, 4)
+fn main(@builtin(global_invocation_id) id: vec3u) {
+  let dims = vec3f(textureDimensions(dstA));
+  if (any(vec3f(id) >= dims)) { return; }
+  let uvw = (vec3f(id) * 2.0 + 1.0) / S.dims;
+  let step = S.dt * textureSampleLevel(vel, samp, uvw, 0.0).xyz;
+  let hs = S.cellSize * 2.0;
+  let back = (vec3f(id) + 0.5 - step / hs) / dims;
+  var a = textureSampleLevel(srcA, samp, back, 0.0).xyz * (1.0 - S.trailInfo.y) - step;
+  var b = textureSampleLevel(srcB, samp, back, 0.0).xyz * (1.0 - S.trailInfo.z) - step;
+  a *= min(1.0, 7.0 / max(length(a), 1e-3));
+  b *= min(1.0, 7.0 / max(length(b), 1e-3));
+  textureStore(dstA, id, vec4f(a, 0.0));
+  textureStore(dstB, id, vec4f(b, 0.0));
+}
+`;
+
+  // Fire light diffusing from cell to cell through the smoke, on the half-resolution grid
+  const radiance = SIM_COMMON + BLACKBODY + /* wgsl */ `
+@group(0) @binding(1) var low: texture_3d<f32>;
+@group(0) @binding(2) var src: texture_3d<f32>;
+@group(0) @binding(3) var dst: texture_storage_3d<rgba16float, write>;
+fn R(c: vec3i, d: vec3i) -> vec3f {
+  if (c.y < 0) { return textureLoad(src, vec3i(c.x, 0, c.z), 0).rgb * 0.3; }   // the ground gives some back
+  if (any(c >= d) || any(c < vec3i(0))) { return vec3f(0.0); }
+  return textureLoad(src, c, 0).rgb;
+}
+@compute @workgroup_size(4, 4, 4)
+fn main(@builtin(global_invocation_id) id: vec3u) {
+  let c = vec3i(id);
+  let d = vec3i(textureDimensions(dst));
+  if (any(c >= d)) { return; }
+  let l = textureLoad(low, c, 0);
+  let sum = R(c - vec3i(1, 0, 0), d) + R(c + vec3i(1, 0, 0), d) + R(c - vec3i(0, 1, 0), d)
+          + R(c + vec3i(0, 1, 0), d) + R(c - vec3i(0, 0, 1), d) + R(c + vec3i(0, 0, 1), d);
+  let cell = S.cellSize * 2.0;
+  let keep = exp(-cell * (0.05 + l.r * 0.35));
+  let r = sum / 6.0 * keep + blackbody(l.g) * saturate(0.1 + l.r * 2.0) * (1.0 - exp(-cell)) * 2.2;
+  textureStore(dst, c, vec4f(min(r, vec3f(60.0)), 0.0));
+}
+`;
+
   const advectVel = SIM_COMMON + /* wgsl */ `
 @group(0) @binding(1) var velField: texture_3d<f32>;
 @group(0) @binding(2) var src: texture_3d<f32>;
@@ -176,9 +297,10 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
 }
 `;
 
-  const divergence = SIM_COMMON + /* wgsl */ `
+  const divergence = SIM_COMMON + COMBUSTION_FN + /* wgsl */ `
 @group(0) @binding(1) var vel: texture_3d<f32>;
 @group(0) @binding(2) var outDiv: texture_storage_3d<r32float, write>;
+@group(0) @binding(3) var scal: texture_3d<f32>;
 fn Vb(c: vec3i, center: vec3f) -> vec3f {
   if (c.y < 0) { return vec3f(center.x, -center.y, center.z); } // solid ground
   if (outside(c)) { return center; }                               // open boundary
@@ -193,6 +315,10 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   let d = Vb(c - vec3i(0, 1, 0), v); let u = Vb(c + vec3i(0, 1, 0), v);
   let b = Vb(c - vec3i(0, 0, 1), v); let f = Vb(c + vec3i(0, 0, 1), v);
   var div = ((r.x - l.x) + (u.y - d.y) + (f.z - b.z)) / (2.0 * S.cellSize);
+
+  // Burning gas heats up and swells: the flames push the fireball outward from within
+  let sc = textureLoad(scal, c, 0);
+  if (algo(2u)) { div -= SWELL * burnRate(sc.b, sc.g); }
 
   // Divergence source: expanding detonation gases (Feldman et al. 2003).
   // The pressure solve turns this into a physically consistent outward blast.
@@ -265,11 +391,12 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
 }
 `;
 
-  const scalars = SIM_COMMON + /* wgsl */ `
+  const scalars = SIM_COMMON + MACCORMACK_FN + COMBUSTION_FN + /* wgsl */ `
 @group(0) @binding(1) var vel: texture_3d<f32>;
 @group(0) @binding(2) var src: texture_3d<f32>;
 @group(0) @binding(3) var samp: sampler;
 @group(0) @binding(4) var dst: texture_storage_3d<rgba16float, write>;
+@group(0) @binding(5) var hat: texture_3d<f32>;
 @compute @workgroup_size(4, 4, 4)
 fn main(@builtin(global_invocation_id) id: vec3u) {
   let c = vec3i(id);
@@ -278,22 +405,42 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   let dt = S.dt;
   let v = textureLoad(vel, c, 0).xyz;
   let back = (vec3f(c) + 0.5) - dt * v / S.cellSize;
-  let s = textureSampleLevel(src, samp, back / S.dims, 0.0);
+  var s = textureSampleLevel(src, samp, back / S.dims, 0.0);
+  if (algo(1u)) { s = macCormack(src, hat, samp, c, v); }
   var soot = s.r;
   var temp = s.g;
   var fuel = s.b;
   var dust = s.a;
 
-  // Combustion: hot fuel burns, releasing heat and soot
-  let burn = min(fuel, S.burn * dt * smoothstep(0.15, 0.45, temp));
-  fuel -= burn;
-  temp += burn * 2.2;
-  soot += burn * 1.5;
-
-  // Cooling (convective + a radiative-like term that bites hard when very hot)
-  temp *= exp(-S.cool * dt * (0.5 + 0.6 * temp));
-  soot *= exp(-S.sootDecay * dt);
-  dust *= exp(-S.sootDecay * 1.8 * dt);
+  if (algo(2u)) {
+    let burn = min(fuel, burnRate(fuel, temp) * dt);
+    let rich = saturate(fuel * 0.8);
+    fuel -= burn;
+    temp += burn * 2.2;
+    soot += burn * mix(0.8, 1.9, rich);   // starved flames smoke more
+    // swelling gas thins out: the same soot and dust fill a larger volume
+    let thin = exp(-SWELL * burn);
+    soot *= thin; fuel *= thin; dust *= thin;
+    // soot burns off where the gas is hot and has air: clean bright flame edges
+    soot *= exp(-0.6 * dt * smoothstep(1.1, 2.0, temp) * (1.0 - rich));
+    // cooling: mixing with air, plus radiation in T^4 (exact solution, stable for any time step)
+    temp *= exp(-0.3 * dt);
+    temp /= pow(1.0 + 3.0 * 0.05 * temp * temp * temp * dt, 1.0 / 3.0);
+  } else {
+    // hot fuel burns, releasing heat and soot
+    let burn = min(fuel, S.burn * dt * smoothstep(0.15, 0.45, temp));
+    fuel -= burn;
+    temp += burn * 2.2;
+    soot += burn * 1.5;
+    // Cooling (convective + a radiative-like term that bites hard when very hot)
+    temp *= exp(-S.cool * dt * (0.5 + 0.6 * temp));
+  }
+  // Once cool, smoke clears within seconds. The constant part finishes off the thin leftovers, and the
+  // rate rises with density, so several clouds on top of each other don't linger much longer than one.
+  let cold = 1.0 - smoothstep(0.3, 1.0, temp);
+  let keep = exp(-(0.06 + cold * (0.5 + 0.25 * min(soot + dust, 4.0))) * dt);
+  soot = max(soot * keep - 0.12 * cold * dt, 0.0);
+  dust = max(dust * keep - 0.12 * cold * dt, 0.0);
   fuel *= exp(-0.4 * dt);
 
   // Missile exhaust: soot + a little heat deposited along each missile's path this frame
@@ -404,19 +551,146 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   // ---------------------------------------------------------------------------
   // Volumetric ray-marcher (rendered at half resolution, then composited)
   // ---------------------------------------------------------------------------
-  const volume = COMMON + LIGHTING + FULLSCREEN_VS + CLOUDS + /* wgsl */ `
+  const volume = COMMON + LIGHTING + FULLSCREEN_VS + HEIGHT + CLOUDS + BLACKBODY + /* wgsl */ `
 @group(0) @binding(0) var<uniform> G: Globals;
+fn algo(bit: u32) -> bool { return (u32(G.smoke.y + 0.5) & bit) != 0u; }
 @group(0) @binding(1) var scal: texture_3d<f32>;
 @group(0) @binding(2) var lowTex: texture_3d<f32>;
 @group(0) @binding(3) var noise3: texture_3d<f32>;
 @group(0) @binding(4) var samp: sampler;
 @group(0) @binding(5) var rsamp: sampler;
+@group(0) @binding(6) var carryA: texture_3d<f32>;
+@group(0) @binding(7) var carryB: texture_3d<f32>;
+@group(0) @binding(8) var radTex: texture_3d<f32>;
+@group(0) @binding(9) var<storage, read> H: array<f32>;   // terrain: craters, base heights
+@group(0) @binding(10) var<storage, read> B: array<f32>;
 @group(1) @binding(0) var sceneDepth: texture_depth_2d;
 
 const EXT = 2.6;   // extinction per unit density per meter
 
 fn lowAt(p: vec3f) -> vec4f {
   return textureSampleLevel(lowTex, samp, (p - G.volMin.xyz) / G.volSize.xyz, 0.0);
+}
+
+// Billow noise at a (carried) position
+fn billow(q: vec3f, near: f32) -> f32 {
+  let np = q * 0.075;
+  let n1 = textureSampleLevel(noise3, rsamp, np, 0.0).r;
+  let n2 = textureSampleLevel(noise3, rsamp, np * 2.7 + vec3f(0.31, 0.17, 0.53), 0.0).g;
+  let nz = n1 * 0.68 + n2 * 0.32;
+  if (near <= 0.0) { return nz; }
+  // a finer octave close to the camera: crisp cauliflower billows instead of soft blobs
+  let n3 = textureSampleLevel(noise3, rsamp, np * 7.3 + vec3f(0.71, 0.43, 0.29), 0.0).r;
+  return mix(nz, nz * 0.82 + n3 * 0.18, near);
+}
+fn hg(c: f32, g: f32) -> f32 { return (1.0 - g * g) / pow(1.0 + g * g - 2.0 * g * c, 1.5); }
+
+// Dust torn off the ground by the blast waves: a layer that follows the terrain, thrown up as the front goes by,
+// then billowing, slowing down and settling. Density at p, h metres above the ground.
+const DUST_TOP = 4.6;
+fn dustAt(p: vec3f, h: f32, fine: bool) -> f32 {
+  var sum = 0.0;
+  for (var i = 0; i < 4; i++) {
+    let g = G.gust[i];
+    if (g <= 0.0) { continue; }
+    let d = p.xz - G.shocks[i].xz;
+    let r = length(d);
+    if (r > 72.0 || r > G.shocks[i].w + 4.0) { continue; }
+    let out = d / max(r, 0.5);
+    let a0 = max((G.shocks[i].w - r) / 95.0, 0.0);       // seconds since the front went by
+    // the billows roll outward with the dust and rise a little
+    let q = p - vec3f(out.x, 0.0, out.y) * 4.5 * (1.0 - exp(-2.2 * a0)) - vec3f(0.0, 1.1 * a0, 0.0) + vec3f(f32(i) * 7.3, 0.0, 0.0);
+    let big = textureSampleLevel(noise3, rsamp, q * 0.045, 0.0).r;
+    var n = big * 0.55 + textureSampleLevel(noise3, rsamp, q * 0.13 + vec3f(0.31, 0.17, 0.53), 0.0).r * 0.45;
+    if (fine) { n = n * 0.75 + textureSampleLevel(noise3, rsamp, q * 0.42 + vec3f(0.71, 0.43, 0.29), 0.0).r * 0.25; }
+    n = saturate((n - 0.5) * 1.8 + 0.5);
+    let a = max((G.shocks[i].w - r + (big - 0.5) * 7.0) / 95.0, 0.0);   // ragged front
+    let k = min(g, 1.7) * (26.0 / (26.0 + r)) * (1.0 - smoothstep(50.0, 70.0, r)) * smoothstep(2.0, 7.0, r);
+    let top = min((0.5 + 2.4 * (1.0 - exp(-2.6 * a))) * (0.45 + 1.0 * n) * (0.35 + 0.75 * k), DUST_TOP);
+    let y = h / max(top, 0.1);
+    let body = saturate((1.0 - y + (n - 0.55) * 0.9) * 2.6) * saturate((n - 0.12 - 0.22 * a) * 3.0);
+    sum += body * k * smoothstep(0.0, 0.05, a) * exp(-1.7 * a);
+  }
+  // smooth landing: low clouds bursting out from under the car
+  for (var i = 0; i < 6; i++) {
+    let u = G.puffs[i];
+    if (u.w <= 0.0) { continue; }
+    let d = p.xz - u.xy;
+    let r = length(d);
+    let R = 1.5 + 1.5 * (1.0 - exp(-3.2 * u.z));
+    if (r > R * 1.3) { continue; }
+    let q = p - vec3f(u.x, 0.0, u.y) * 1.0 - vec3f(d.x, 0.0, d.y) / max(r, 0.4) * 1.1 * (1.0 - exp(-3.2 * u.z)) - vec3f(0.0, 0.7 * u.z, 0.0) + vec3f(f32(i) * 5.7);
+    var n = textureSampleLevel(noise3, rsamp, q * 0.11, 0.0).r * 0.55 + textureSampleLevel(noise3, rsamp, q * 0.29 + vec3f(0.31, 0.17, 0.53), 0.0).r * 0.45;
+    n = saturate((n - 0.5) * 1.8 + 0.5);
+    // highest around the edge, where it rolls up; low in the middle, so the car stays visible
+    let top = (0.4 + 0.85 * (1.0 - exp(-3.0 * u.z))) * (0.5 + 0.9 * n) * mix(0.5, 1.0, smoothstep(0.3, 0.8, r / R));
+    let body = saturate((1.0 - h / top + (n - 0.55) * 0.8) * 2.4) * (1.0 - smoothstep(0.55, 1.0, r / R + (0.5 - n) * 0.5));
+    sum += body * u.w * 4.6 * smoothstep(0.0, 0.05, u.z) * exp(-2.0 * u.z);
+  }
+  return sum;
+}
+// Marches the dust layer: rgb (premultiplied), a, distance of the dust (60000 = none)
+struct Dust { c: vec4f, dist: f32 };
+fn marchDust(ro: vec3f, rd: vec3f, tEnd: f32, jitter: f32) -> Dust {
+  var o = Dust(vec4f(0.0), 60000.0);
+  // stretch of the ray that can meet any of the rings
+  var t = 1e9; var t1 = 0.0;
+  let A = max(dot(rd.xz, rd.xz), 1e-6);
+  for (var i = 0; i < 4; i++) {
+    if (G.gust[i] <= 0.0) { continue; }
+    let oc = ro.xz - G.shocks[i].xz;
+    let R = min(G.shocks[i].w + 4.0, 72.0);
+    let b = dot(oc, rd.xz);
+    let disc = b * b - A * (dot(oc, oc) - R * R);
+    if (disc <= 0.0) { continue; }
+    let sq = sqrt(disc);
+    t = min(t, max((-b - sq) / A, 0.0)); t1 = max(t1, (-b + sq) / A);
+  }
+  for (var i = 0; i < 6; i++) {
+    if (G.puffs[i].w <= 0.0) { continue; }
+    let oc = ro.xz - G.puffs[i].xy;
+    let b = dot(oc, rd.xz);
+    let disc = b * b - A * (dot(oc, oc) - 49.0);
+    if (disc <= 0.0) { continue; }
+    let sq = sqrt(disc);
+    t = min(t, max((-b - sq) / A, 0.0)); t1 = max(t1, (-b + sq) / A);
+  }
+  t1 = min(t1, tEnd);
+  if (t >= t1) { return o; }
+  let e = ro.xz + rd.xz * t1;
+  let tint = mix(vec3f(0.36, 0.235, 0.15), vec3f(0.44, 0.345, 0.24), sandAt(e));
+  let sun = sunDir();
+  let cosT = dot(rd, sun);
+  let ph = 0.6 + 0.16 * hg(cosT, 0.7) + 0.4 * hg(cosT, -0.25);
+  var trans = 1.0;
+  var L = vec3f(0.0);
+  t += (0.4 + t * 0.02) * jitter;
+  for (var i = 0; i < 44; i++) {
+    if (t >= t1 || trans < 0.03) { break; }
+    let p = ro + rd * t;
+    let h = p.y - heightAt(p.xz);
+    if (h > DUST_TOP) {                                   // above the layer: jump down to it
+      if (rd.y > 0.1) { break; }
+      t += max(0.5, (h - DUST_TOP) * 0.8); continue;
+    }
+    let near = t < 60.0;
+    let st = 0.4 + t * 0.022;
+    var d = dustAt(p, max(h, 0.0), near);
+    if (d > 0.004) {
+      d *= mix(0.45, 1.0, smoothstep(ROAD_HW - 0.5, ROAD_HW + 2.0, abs(roadSD(p.xz)))) * 0.34;    // little to lift off the asphalt
+      let od = dustAt(p + sun * 0.7, max(h, 0.0) + sun.y * 0.7, false) * 1.1 + d * 0.5;
+      let lit = 0.7 * ph * exp(-od * 1.6) + 0.22 * exp(-od * 0.5);
+      let ao = 0.5 + 0.5 * saturate(h / 2.5);
+      let col = tint * (G.sky1.xyz * lit + G.sky2.xyz * ao + explosionLightSoft(p, -rd) * 0.6);
+      let k = exp(-d * st);
+      L += trans * col * (1.0 - k);
+      trans *= k;
+      if (o.dist > 59999.0 && trans < 0.85) { o.dist = t; }
+    }
+    t += st;
+  }
+  o.c = vec4f(L, 1.0 - trans);
+  return o;
 }
 
 struct VolOut { @location(0) color: vec4f, @location(1) front: vec4f };
@@ -468,16 +742,15 @@ struct VolOut { @location(0) color: vec4f, @location(1) front: vec4f };
 
     // Sub-grid pyroclastic detail: billowy Worley noise erodes the thin edges,
     // dense cores stay solid.
-    let np = (p + noiseDrift) * 0.075;
-    let n1 = textureSampleLevel(noise3, rsamp, np, 0.0).r;
-    let n2 = textureSampleLevel(noise3, rsamp, np * 2.7 + vec3f(0.31, 0.17, 0.53), 0.0).g;
-    var nz = n1 * 0.68 + n2 * 0.32;
-    // a finer octave close to the camera: crisp cauliflower billows instead of soft blobs
     let nearDetail = 1.0 - smoothstep(25.0, 70.0, t);
-    if (nearDetail > 0.0) {
-      let n3 = textureSampleLevel(noise3, rsamp, np * 7.3 + vec3f(0.71, 0.43, 0.29), 0.0).r;
-      nz = mix(nz, nz * 0.82 + n3 * 0.18, nearDetail);
-    }
+    var nz = 0.0;
+    if (algo(4u)) {
+      let wa = G.smoke.x; let wb = 1.0 - wa;
+      var m = 0.0;
+      if (wa > 0.03) { m += wa * (billow(p + textureSampleLevel(carryA, samp, uvw, 0.0).xyz, nearDetail) - 0.5); }
+      if (wb > 0.03) { m += wb * (billow(p + textureSampleLevel(carryB, samp, uvw, 0.0).xyz + vec3f(5.3, 2.1, 8.7), nearDetail) - 0.5); }
+      nz = saturate(0.5 + 0.85 * m / sqrt(wa * wa + wb * wb));   // same contrast all through the crossfade
+    } else { nz = billow(p + noiseDrift, nearDetail); }
     // Level-set style remap: noise + coverage above a threshold -> crisp billow surfaces
     let cover = saturate(rawD * 1.6);
     let shapeN = saturate((nz + cover - 0.95) * 4.0);
@@ -495,24 +768,33 @@ struct VolOut { @location(0) color: vec4f, @location(1) front: vec4f };
     let x = saturate(te * 0.5);
     // fire shows through the folds: brighter in the noise valleys, dimmer on the billow tops
     let fold = mix(1.35, 0.7, smoothstep(0.35, 0.8, nz));
-    let emis = fireColor(x) * (x * x * x * x) * 38.0 * fold * saturate(0.25 + dens * 3.0) * nearF * boxF;
+    var emis = fireColor(x) * (x * x * x * x) * 38.0 * fold * saturate(0.25 + dens * 3.0) * nearF * boxF;
+    if (algo(16u)) { emis = blackbody(te) * 7.5 * fold * saturate(0.12 + dens * 3.0) * nearF * boxF; }
 
     // Lighting from the low-res field: sun shadow march, ambient occlusion, fire glow
     let od = low.b;                 // precomputed toward the sun in the low-res pass
     let L_DIR = sunDir();
     // Beer-Lambert sun transmittance + "powder" darkening at the edges of dense cores
     // multiple scattering approximation: light keeps leaking through thick smoke (softer, less flat)
-    let sunT = exp(-od * EXT * 0.9) + 0.18 * exp(-od * EXT * 0.25);
+    var sunT = exp(-od * EXT * 0.9) + 0.18 * exp(-od * EXT * 0.25);
     let powder = 1.0 - exp(-dens * 4.0);
     let cosT = dot(rd, L_DIR);
     // two-lobe phase: strong forward scatter (bright silver rim when backlit) plus soft back scatter
-    let gF = 0.75; let gB = -0.25;
-    let hgF = (1.0 - gF * gF) / pow(1.0 + gF * gF - 2.0 * gF * cosT, 1.5);
-    let hgB = (1.0 - gB * gB) / pow(1.0 + gB * gB - 2.0 * gB * cosT, 1.5);
-    let phase = 0.55 + 0.18 * hgF + 0.45 * hgB;
+    var phase = 0.55 + 0.18 * hg(cosT, 0.75) + 0.45 * hg(cosT, -0.25);
+    if (algo(8u)) {
+      // each octave of scattering is dimmer, reaches deeper and forgets the light's direction a little more
+      sunT = 0.0;
+      var amp = 0.42; var reach = 1.0; var g = 1.0;
+      for (var k = 0; k < 3; k++) {
+        sunT += amp * exp(-od * EXT * reach) * (0.55 + 0.18 * hg(cosT, 0.75 * g) + 0.45 * hg(cosT, -0.25 * g));
+        amp *= 0.5; reach *= 0.4; g *= 0.55;
+      }
+      phase = 1.0;
+    }
     let ao = exp(-low.r * 2.5);
     let glowT = low.g;
-    let glow = fireColor(saturate(glowT * 0.45)) * glowT * glowT * 1.6;
+    var glow = fireColor(saturate(glowT * 0.45)) * glowT * glowT * 1.6;
+    if (algo(8u)) { glow = textureSampleLevel(radTex, samp, uvw, 0.0).rgb * 1.5; }
     let pointL = explosionLightSoft(p, -rd) * ao * 0.5;
 
     let dustFrac = (s.a * 0.5) / max(rawD, 1e-4);
@@ -534,6 +816,14 @@ struct VolOut { @location(0) color: vec4f, @location(1) front: vec4f };
     t += stepLen;
   }
   }
+  // Dust of the blast waves, in front of or behind the explosion's smoke
+  if (any(G.gust > vec4f(0.0)) || G.puffs[0].w > 0.0) {
+    var tEnd = 170.0;
+    if (dz < 1.0) { let wp = G.invViewProj * vec4f(ndc, dz, 1.0); tEnd = min(tEnd, length(wp.xyz / wp.w - ro)); }
+    let du = marchDust(ro, rd, tEnd, jitter);
+    if (du.dist < front) { L = du.c.rgb + L * (1.0 - du.c.a); front = du.dist; } else { L += trans * du.c.rgb; }
+    trans *= 1.0 - du.c.a;
+  }
   // Sky pixels: volumetric cumulus behind the smoke
   if (dz >= 1.0 && rd.y > 0.012) {
     let c = marchClouds(ro, rd, jitter);
@@ -551,5 +841,5 @@ struct VolOut { @location(0) color: vec4f, @location(1) front: vec4f };
 }
 `;
 
-  window.SHADERS.fluid = { curl, forces, advectVel, divergence, jacobi, project, scalars, lowres, clear4, clear1, volume };
+  window.SHADERS.fluid = { ALGO, correctVel, carry, radiance, curl, forces, advectVel, divergence, jacobi, project, scalars, lowres, clear4, clear1, volume };
 })();

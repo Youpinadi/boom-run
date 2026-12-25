@@ -17,3 +17,20 @@ pet_dizzy.mp3   "classic dizzy take slide whistle.wav" by martian  https://frees
 pet_fall.mp3    "Cartoon Fall" by plasterbrain           https://freesound.org/people/plasterbrain/sounds/395443/
 pet_pop.mp3     "S24-24 Comedy cartoon cork pop.wav" by craigsmith  https://freesound.org/people/craigsmith/sounds/676000/
 pet_squeak.mp3  "Pet squeak toy.mp3" by Caitlin_100      https://freesound.org/people/Caitlin_100/sounds/365517/
+blast1.mp3  "Huge Explosion" by unfa (trimmed)  https://freesound.org/people/unfa/sounds/259300/
+blast2.mp3  "Explosion004.wav" by klangfabrik (trimmed)  https://freesound.org/people/klangfabrik/sounds/220062/
+blast3.mp3  "Explosion_01.wav" by tommccann (trimmed)  https://freesound.org/people/tommccann/sounds/235968/
+blast4.mp3  "Explosion and Rubble/Debris" by deleted_user_1887925 (trimmed)  https://freesound.org/people/deleted_user_1887925/sounds/132929/
+blast5.mp3  "Explosion_Debris_Short_Stereo.wav" by Nox_Sound (trimmed)  https://freesound.org/people/Nox_Sound/sounds/560510/
+huge1.mp3   "massive explosion" by Hugofski (trimmed)  https://freesound.org/people/Hugofski/sounds/177556/
+huge2.mp3   "Atomic Bomb" by Hard3eat (trimmed)  https://freesound.org/people/Hard3eat/sounds/379352/
+tnt.mp3     "Explosion with debris - authentic. 4kg TNT" by sidohzen (trimmed)  https://freesound.org/people/sidohzen/sounds/165808/
+crack1.mp3  "Cannon Shot" by qubodup (trimmed)  https://freesound.org/people/qubodup/sounds/187767/
+crack2.mp3  "Tank Explosion" by unfa (trimmed)  https://freesound.org/people/unfa/sounds/231765/
+far1.mp3    "Nuclear distant.wav" by Svarvarn (trimmed)  https://freesound.org/people/Svarvarn/sounds/322365/
+far2.mp3    "Distant Boom.wav" by Henrythetrain (trimmed)  https://freesound.org/people/Henrythetrain/sounds/142598/
+
+../engine/*.wav: seamless loops made from CC0 recordings on freesound.org
+idle, mid, high: "21_500", "21_2500", "21_6500" (D6 + 4062 mics) by Chippy569   https://freesound.org/people/Chippy569/packs/9658/
+midhigh: "17_MedSweep" (D6 + Distant), held at one speed, by Chippy569           https://freesound.org/people/Chippy569/sounds/162504/
+gravel: "Tires on Gravel Road 2" by OBXJohn                                     https://freesound.org/people/OBXJohn/sounds/251662/

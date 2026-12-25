@@ -1,0 +1,3 @@
+Photoscanned ground and wood textures from Poly Haven (https://polyhaven.com), CC0.
+Resized and repacked (albedo; normal x, y + height) from: dry_ground_rocks, gravelly_sand, grass_path_3,
+rock_face_03, mud_cracked_dry_03, dry_ground_01, rocky_trail, tarred_gravel, weathered_brown_planks.

@@ -25,6 +25,8 @@
     <button class="fanBtn" id="shakeBtn" style="--i:3" title="Screen shake (K)" aria-label="Screen shake"><span class="ic" data-icon="shake"></span><span class="cap">Shake</span></button>
     <button class="fanBtn" id="boomQBtn" style="--i:4" title="Explosion quality (G)" aria-label="Explosion quality"><span class="ic" data-icon="burst"></span><span class="cap">Medium</span></button>
     <button class="fanBtn" id="nightBtn" style="--i:5" title="Night mode (Ctrl+L)" aria-label="Night mode"><span class="ic" data-icon="moon"></span><span class="cap">Day</span></button>
+    <button class="fanBtn" id="rivalBtn" style="--i:6" title="Rival car on/off (Ctrl+I)" aria-label="Rival car"><span class="ic" data-icon="car"></span><span class="cap">Rival car</span></button>
+    <button class="fanBtn" id="fullBtn" style="--i:7" title="Full screen (V)" aria-label="Full screen"><span class="ic" data-icon="full"></span><span class="cap">Full screen</span></button>
   </div>
   <div id="rotate"><div>↻</div><p>Turn your phone sideways to play</p></div>
   <div id="error" hidden></div>
@@ -45,6 +47,7 @@
     <p id="ovText"></p>
     <button id="startBtn">Start (Enter)</button>
     <p class="ov-keys"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> or arrows to drive · <kbd>Shift</kbd> boost · <kbd>F</kbd> or click: missiles · <kbd>Space</kbd> handbrake · <kbd>Enter</kbd> hold for slow-mo · scroll to zoom · <kbd>H</kbd> sim settings</p>
+    <p class="ov-keys">Controller: <kbd>RT</kbd> gas · <kbd>LT</kbd> brake · left stick steer · <kbd>A</kbd> boost · <kbd>X</kbd> missiles · <kbd>B</kbd> handbrake · <kbd>LB</kbd> slow-mo · <kbd>Y</kbd> repair</p>
   </div>
 
   <aside id="panel" class="hidden">
@@ -93,7 +96,16 @@
         <option value="high">High</option>
       </select>
     </label>
+    <label>Explosion look (B)
+      <select id="boomLook"></select>
+    </label>
+    <label class="check"><input type="checkbox" data-algo="sharp" /> Sharp billows</label>
+    <label class="check"><input type="checkbox" data-algo="fire" /> Real combustion</label>
+    <label class="check"><input type="checkbox" data-algo="detail" /> Detail carried by the smoke</label>
+    <label class="check"><input type="checkbox" data-algo="light" /> Fire light through the smoke</label>
+    <label class="check"><input type="checkbox" data-algo="colour" /> Real fire colours</label>
     <label class="check"><input type="checkbox" id="boomParticles" checked /> Explosion particles</label>
+    <label class="check"><input type="checkbox" id="rival" checked /> Rival car</label>
     <label class="check"><input type="checkbox" id="sound" checked /> Sound (delayed by distance)</label>
 
     <div class="buttons">

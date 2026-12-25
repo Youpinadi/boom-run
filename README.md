@@ -21,7 +21,7 @@ It needs a browser with WebGPU: Chrome or Edge 113+, or Safari 26+. No dependenc
 | `W A S D` / arrows | Drive (Z/Q also work on AZERTY) |
 | `Shift` | Boost |
 | `Space` | Handbrake |
-| `F` / left click | Missiles (from a roof launcher) |
+| `F` / left click | Missiles (from a roof launcher): they chase nearby animals, or blast a jump crater ahead of you |
 | `R` | Put the car back on its wheels and repair it |
 | `L` | Day / night |
 | `N` | New terrain |
@@ -29,7 +29,23 @@ It needs a browser with WebGPU: Chrome or Edge 113+, or Safari 26+. No dependenc
 | `G` | Explosion quality |
 | `K` | Screen shake on/off |
 | `P` | Explosion particles on/off |
+| `V` | Full screen |
+| `B` | Next explosion look (compare the techniques) |
+| `Ctrl+I` | Rival car on/off |
 | Scroll | Camera distance |
+
+**Controller** (standard layout, Xbox names):
+
+| Button | Action |
+|---|---|
+| `RT` / `LT` | Gas (analog) / brake and reverse |
+| Left stick, d-pad | Steer |
+| `A` | Boost |
+| `B` | Handbrake |
+| `X` / `RB` | Missiles |
+| `LB` | Slow motion in the air (hold) |
+| `Y` | Repair |
+| `Start` | Start / back on the wheels |
 
 The ⚙ button in the top right holds the same settings. On touch screens, on-screen buttons replace the keys.
 

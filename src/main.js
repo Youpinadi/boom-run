@@ -76,36 +76,56 @@
   if (!settings.boomQ) settings.boomQ = MOBILE ? 'low' : 'medium';
   const fluidQ = () => BOOMQ[settings.boomQ];
 
+  // Explosion look: which techniques of the smoke/fire model are in use (see ALGO in fluid.js)
+  const A = window.SHADERS.fluid.ALGO;
+  const BOOM_LOOKS = {
+    full: { label: 'Everything', mask: 31 },
+    sharp: { label: 'Sharp billows', mask: A.sharp },
+    fire: { label: 'Real combustion', mask: A.fire },
+    detail: { label: 'Carried detail', mask: A.detail },
+    light: { label: 'Fire glow', mask: A.light },
+    colour: { label: 'Real fire colours', mask: A.colour },
+    classic: { label: 'Classic', mask: 0 },
+  };
+  settings.algo = A.colour;   // the chosen default: real fire colours
+  try { const v = localStorage.getItem('boomrun.look'); if (v !== null && +v >= 0 && +v <= 31) settings.algo = +v | 0; } catch (e) { /* storage blocked */ }
+  { const u = new URLSearchParams(location.search).get('boom'); if (BOOM_LOOKS[u]) settings.algo = BOOM_LOOKS[u].mask; }
+  const using = (bit) => (settings.algo & bit) !== 0;
+
+  // crater: [radius / fireball radius, depth (m)]; rim: [height (m), angle of its outer slope at the top (deg)]
   // Volumetric part: radius (m), fuel, soot, blast speed (m/s). Particle part: sparks, debris.
   const PRESETS = {
-    fireball: { radius: 8, fuel: 1.6, soot: 1.0, blast: 22, crater: [0.55, 0.7], sparks: 500, debris: 100, light: 1.0, scorch: 1.0 },
-    highExplosive: { radius: 6, fuel: 0.7, soot: 0.8, blast: 40, crater: [1.0, 2.6], sparks: 2200, debris: 550, light: 1.3, scorch: 1.2 },
-    thermobaric: { radius: 10.5, fuel: 2.4, soot: 1.2, blast: 30, crater: [0.6, 1.6], sparks: 900, debris: 220, light: 1.8, scorch: 1.5 },
+    fireball: { radius: 8, fuel: 1.6, soot: 1.0, blast: 22, crater: [0.55, 0.7], rim: [0.6, 14], sparks: 500, debris: 100, light: 1.0, scorch: 1.0 },
+    highExplosive: { radius: 6, fuel: 0.7, soot: 0.8, blast: 40, crater: [1.0, 2.6], rim: [1.6, 24], sparks: 2200, debris: 550, light: 1.3, scorch: 1.2 },
+    thermobaric: { radius: 10.5, fuel: 2.4, soot: 1.2, blast: 30, crater: [0.6, 1.6], rim: [1.1, 12], sparks: 900, debris: 220, light: 1.8, scorch: 1.5 },
     // Detonates high above the ground: fireball in the air, shockwave + dust skirt below, no crater
     airburst: { radius: 7, fuel: 1.2, soot: 0.7, blast: 34, crater: [0, 0], sparks: 1600, debris: 0, light: 1.5, scorch: 0.4, air: 13 },
-    // Small central pop, then bomblets ripple across the area
-    cluster: { radius: 4, fuel: 0.6, soot: 0.6, blast: 30, crater: [0.8, 1.0], sparks: 700, debris: 150, light: 0.9, scorch: 0.8, cluster: 7 },
+    // Small central pop, then two more blasts around it
+    cluster: { radius: 4, fuel: 0.6, soot: 0.6, blast: 30, crater: [0.8, 1.0], rim: [0.5, 20], sparks: 700, debris: 150, light: 0.9, scorch: 0.8, cluster: 2 },
     // Burning fuel splashed in a line: low, rolling, very sooty, long scorch
-    napalm: { radius: 6, fuel: 3.2, soot: 1.7, blast: 9, crater: [0.3, 0.2], sparks: 250, debris: 20, light: 1.6, scorch: 1.8, line: 5 },
+    napalm: { radius: 6, fuel: 3.2, soot: 1.7, blast: 9, crater: [0.3, 0.2], rim: [0.25, 9], sparks: 250, debris: 20, light: 1.6, scorch: 1.8, line: 2 },
     // Huge slow fireball that lifts into a mushroom cloud
     napalmBlob: { radius: 5, fuel: 3.0, soot: 1.8, blast: 7, crater: [0, 0], sparks: 120, debris: 0, light: 0.8, scorch: 1.6 },
     // Buried charge: a tall column of earth thrown straight up, barely any fire
-    dirtGeyser: { radius: 5, fuel: 0.1, soot: 0.25, blast: 34, crater: [0.9, 2.2], sparks: 150, debris: 900, light: 0.35, scorch: 0.5,
+    dirtGeyser: { radius: 5, fuel: 0.1, soot: 0.25, blast: 34, crater: [0.9, 2.2], rim: [1.9, 32], sparks: 150, debris: 900, light: 0.35, scorch: 0.5,
       heat: 0.15, dirt: 3.2, stretch: 3.2, ring: 1.6, debrisUp: 1 },
     // Gas jet: a narrow pillar of fire roaring upward
-    fireColumn: { radius: 4.5, fuel: 3.0, soot: 0.7, blast: 14, crater: [0.4, 0.5], sparks: 400, debris: 40, light: 1.7, scorch: 1.4,
+    fireColumn: { radius: 4.5, fuel: 3.0, soot: 0.7, blast: 14, crater: [0.4, 0.5], rim: [0.6, 27], sparks: 400, debris: 40, light: 1.7, scorch: 1.4,
       heat: 1.4, stretch: 3.8, ring: 0.4 },
     // Fuel depot: a fireball, then secondary tanks cooking off one after another
-    fuelDepot: { radius: 7, fuel: 2.2, soot: 1.4, blast: 20, crater: [0.5, 0.6], sparks: 600, debris: 160, light: 1.5, scorch: 1.6, secondaries: 4 },
+    fuelDepot: { radius: 7, fuel: 2.2, soot: 1.4, blast: 20, crater: [0.5, 0.6], rim: [0.7, 16], sparks: 600, debris: 160, light: 1.5, scorch: 1.6, secondaries: 4 },
     // Walking barrage: a row of shells landing one after another
-    barrage: { radius: 3, fuel: 0.4, soot: 0.5, blast: 20, crater: [0.6, 0.6], sparks: 300, debris: 100, light: 0.6, scorch: 0.6, walk: 6 },
+    barrage: { radius: 3, fuel: 0.4, soot: 0.5, blast: 20, crater: [0.6, 0.6], rim: [0.45, 19], sparks: 300, debris: 100, light: 0.6, scorch: 0.6, walk: 2 },
     // Shockwave: a low flash and a huge rolling dust ring
-    shockwave: { radius: 6, fuel: 0.3, soot: 0.3, blast: 55, crater: [0.7, 1.0], sparks: 900, debris: 250, light: 1.2, scorch: 0.8,
+    shockwave: { radius: 6, fuel: 0.3, soot: 0.3, blast: 55, crater: [0.7, 1.0], rim: [0.8, 10], sparks: 900, debris: 250, light: 1.2, scorch: 0.8,
       heat: 0.6, dirt: 0.6, ring: 3.5 },
     // Fireworks-like burst: bright embers raining down in long arcs
     emberBurst: { radius: 4, fuel: 0.7, soot: 0.5, blast: 18, crater: [0, 0], sparks: 300, debris: 0, light: 1.4, scorch: 0.3, air: 16,
       embers: 420 },
-    mushroom: { radius: 13, fuel: 2.8, soot: 1.5, blast: 26, crater: [0.7, 2.2], sparks: 1200, debris: 300, light: 2.4, scorch: 1.8, lift: 1 },
+    // Missile jump: the hit that digs the ramp (carved separately), and the fireball the car flies through
+    jumpHit: { radius: 6.5, fuel: 1.3, soot: 0.7, blast: 30, crater: [0, 0], sparks: 1600, debris: 500, light: 1.3, scorch: 1.4, dirt: 0.5 },
+    jumpFire: { radius: 8, fuel: 2.0, soot: 0.6, blast: 20, crater: [0, 0], sparks: 1500, debris: 0, light: 1.6, scorch: 0.5, ring: 0 },
+    mushroom: { radius: 13, fuel: 2.8, soot: 1.5, blast: 26, crater: [0.7, 2.2], rim: [2.3, 17], sparks: 1200, debris: 300, light: 2.4, scorch: 1.8, lift: 1 },
   };
 
   // Simulation domain (meters): x,z in [-48, 48], y in [0, ~80]
@@ -247,6 +267,69 @@
     addressModeU: 'repeat', addressModeV: 'repeat',
     magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear', maxAnisotropy: 8,
   });
+  // Photoscanned ground (assets/ground): one array layer per material. The game starts on neutral 1x1
+  // placeholders and swaps the real textures in once they're loaded, so nothing waits for the download.
+  const GROUND_MATS = ['soil', 'sand', 'turf', 'rock', 'clay', 'salt', 'gravel', 'asphalt', 'wood'];
+  const GROUND_MEAN = [[154, 120, 84], [148, 113, 79], [118, 106, 79], [133, 107, 82], [208, 172, 132], [135, 126, 109], [150, 131, 110], [64, 60, 55], [98, 77, 60]];
+  const groundTex = (format, size, mips) => device.createTexture({
+    size: [size, size, GROUND_MATS.length], format, mipLevelCount: mips,
+    usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT,
+  });
+  const groundMats = { a: groundTex('rgba8unorm-srgb', 1, 1), n: groundTex('rgba8unorm', 1, 1) };
+  GROUND_MATS.forEach((_, z) => {
+    device.queue.writeTexture({ texture: groundMats.a, origin: [0, 0, z] }, new Uint8Array([...GROUND_MEAN[z], 255]), { bytesPerRow: 4 }, [1, 1, 1]);
+    device.queue.writeTexture({ texture: groundMats.n, origin: [0, 0, z] }, new Uint8Array([128, 128, 128, 255]), { bytesPerRow: 4 }, [1, 1, 1]);
+  });
+  function buildMips(texs) {
+    const module = device.createShaderModule({ label: 'mips', code: `
+      @group(0) @binding(0) var src: texture_2d<f32>;
+      @group(0) @binding(1) var samp: sampler;
+      struct VO { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
+      @vertex fn vs(@builtin(vertex_index) i: u32) -> VO {
+        let p = vec2f(f32((i << 1u) & 2u), f32(i & 2u));
+        return VO(vec4f(p * vec2f(2.0, -2.0) + vec2f(-1.0, 1.0), 0.0, 1.0), p);
+      }
+      @fragment fn fs(in: VO) -> @location(0) vec4f { return textureSampleLevel(src, samp, in.uv, 0.0); }` });
+    const samp = device.createSampler({ magFilter: 'linear', minFilter: 'linear' });
+    const enc = device.createCommandEncoder();
+    for (const tex of texs) {
+      const pipeline = device.createRenderPipeline({ layout: 'auto', vertex: { module, entryPoint: 'vs' }, fragment: { module, entryPoint: 'fs', targets: [{ format: tex.format }] } });
+      for (let z = 0; z < tex.depthOrArrayLayers; z++) for (let l = 1; l < tex.mipLevelCount; l++) {
+        const view = (baseMipLevel) => tex.createView({ dimension: '2d', baseArrayLayer: z, arrayLayerCount: 1, baseMipLevel, mipLevelCount: 1 });
+        const pass = enc.beginRenderPass({ colorAttachments: [{ view: view(l), loadOp: 'clear', storeOp: 'store' }] });
+        pass.setPipeline(pipeline);
+        pass.setBindGroup(0, device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [{ binding: 0, resource: view(l - 1) }, { binding: 1, resource: samp }] }));
+        pass.draw(3);
+        pass.end();
+      }
+    }
+    device.queue.submit([enc.finish()]);
+  }
+  async function loadGroundMats() {
+    const size = MOBILE ? 512 : 1024, mips = Math.log2(size) + 1;
+    const bitmaps = await Promise.all(['a', 'n'].flatMap((k) => GROUND_MATS.map(async (name) => {
+      let blob;
+      for (let attempt = 0; !blob; attempt++) {   // a dropped connection must not cost the whole ground
+        try {
+          const r = await fetch(`assets/ground/${name}_${k}.jpg`);
+          if (!r.ok) throw new Error(`${name}_${k}: ${r.status}`);
+          blob = await r.blob();
+        } catch (e) {
+          if (attempt >= 4) throw e;
+          await new Promise((done) => setTimeout(done, 300 * 2 ** attempt));
+        }
+      }
+      return createImageBitmap(blob, { colorSpaceConversion: 'none', premultiplyAlpha: 'none', resizeWidth: size, resizeHeight: size, resizeQuality: 'high' });
+    })));
+    const a = groundTex('rgba8unorm-srgb', size, mips), n = groundTex('rgba8unorm', size, mips);
+    bitmaps.forEach((source, i) => {
+      device.queue.copyExternalImageToTexture({ source }, { texture: i < GROUND_MATS.length ? a : n, origin: [0, 0, i % GROUND_MATS.length] }, [size, size]);
+      source.close();
+    });
+    buildMips([a, n]);
+    groundMats.a = a; groundMats.n = n;
+    if (sim) sim.bindGround();
+  }
   const clampSampler = device.createSampler({
     addressModeU: 'clamp-to-edge', addressModeV: 'clamp-to-edge',
     magFilter: 'linear', minFilter: 'linear',
@@ -255,7 +338,7 @@
   // ---------------------------------------------------------------------------
   // Buffers
   // ---------------------------------------------------------------------------
-  const UNIFORM_FLOATS = 256;
+  const UNIFORM_FLOATS = 648;
   const meshCenter = [0, 0];
   const uniforms = new Float32Array(UNIFORM_FLOATS);
   const uniformBuf = device.createBuffer({
@@ -274,7 +357,7 @@
   const S = window.SHADERS;
   if (MOBILE) {
     // Lighter terrain mesh and cloud march on phones
-    S.ground = S.ground.replace('const TER_N = 512u;', 'const TER_N = 256u;');
+    S.ground = S.ground.replace('const TER_N = 512u;', 'const TER_N = 256u;').replace('const TER_FINE = 96u;', 'const TER_FINE = 999u;');
     S.fluid.volume = S.fluid.volume.replace('let N = 56;', 'let N = 32;');
     for (const k of ['ground', 'print', 'shiftT']) S[k] = S[k].replace('const TRK_N = 2048u;', 'const TRK_N = 1024u;');
     for (const k of ['ground', 'waves', 'shiftW']) S[k] = S[k].replace('const WAVE_N = 256u;', 'const WAVE_N = 128u;');
@@ -298,17 +381,36 @@
   // Terrain index buffer, grouped in TCH x TCH-quad chunks (row-major) so chunks outside the view
   // can be skipped: the mesh surrounds the camera, so about half of it is behind
   const TCH = 32, TCHN = TER_N / TCH;
+  // The mesh follows the car, so its level of detail is fixed: chunks near the middle use every vertex,
+  // the others every second one (a quarter of the triangles). Along the seam the fine side drops its odd
+  // vertices onto the even ones, so both sides share the same edge and no crack can open.
+  const TER_FINE = MOBILE ? 999 : 96;         // quads from the centre; same as TER_FINE in the shader
+  const chunkFirst = new Uint32Array(TCHN * TCHN + 1);
   const terrainIB = (() => {
-    const W = TER_N + 1;
+    const W = TER_N + 1, H = TER_N / 2;
     const ib = new Uint32Array(TER_N * TER_N * 6);
     let k = 0;
-    for (let cz = 0; cz < TCHN; cz++) for (let cx = 0; cx < TCHN; cx++)
-      for (let z = cz * TCH; z < cz * TCH + TCH; z++) for (let x = cx * TCH; x < cx * TCH + TCH; x++) {
-        const a = z * W + x, b = a + 1, c = a + W + 1, d = a + W;
+    const fine = (cx, cz) => cx >= 0 && cz >= 0 && cx < TCHN && cz < TCHN
+      && Math.max(Math.abs((cx + 0.5) * TCH - H), Math.abs((cz + 0.5) * TCH - H)) < TER_FINE;
+    for (let cz = 0; cz < TCHN; cz++) for (let cx = 0; cx < TCHN; cx++) {
+      chunkFirst[cz * TCHN + cx] = k;
+      const f = fine(cx, cz), st = f || MOBILE ? 1 : 2;
+      const x0 = cx * TCH, z0 = cz * TCH, x1 = x0 + TCH, z1 = z0 + TCH;
+      const seam = (on, x, z) => f && !MOBILE && on && !fine(x, z);
+      const sl = seam(true, cx - 1, cz), sr = seam(true, cx + 1, cz), su = seam(true, cx, cz - 1), sd = seam(true, cx, cz + 1);
+      const at = (x, z) => {
+        if ((z & 1) && ((sl && x === x0) || (sr && x === x1))) z--;
+        if ((x & 1) && ((su && z === z0) || (sd && z === z1))) x--;
+        return z * W + x;
+      };
+      for (let z = z0; z < z1; z += st) for (let x = x0; x < x1; x += st) {
+        const a = at(x, z), b = at(x + st, z), c = at(x + st, z + st), d = at(x, z + st);
         ib[k++] = a; ib[k++] = b; ib[k++] = c; ib[k++] = a; ib[k++] = c; ib[k++] = d;
       }
-    const buf = device.createBuffer({ size: ib.byteLength, usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST });
-    device.queue.writeBuffer(buf, 0, ib);
+    }
+    chunkFirst[TCHN * TCHN] = k;
+    const buf = device.createBuffer({ size: k * 4, usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST });
+    device.queue.writeBuffer(buf, 0, ib, 0, k);
     return buf;
   })();
   // CPU mirror of the shader's warp(): grid coordinate -1..1 -> meters from the mesh center
@@ -324,7 +426,6 @@
   function cullTerrain(vp) {
     terrainRuns.length = 0;
     const Y0 = -120, Y1 = 520;                       // generous height range (hills, mountains)
-    const per = TCH * TCH * 6;
     let runStart = -1;
     const out = (x, y, z) => {
       const cx = vp[0] * x + vp[4] * y + vp[8] * z + vp[12], cy = vp[1] * x + vp[5] * y + vp[9] * z + vp[13];
@@ -338,9 +439,9 @@
       for (const x of [x0, x1]) for (const y of [Y0, Y1]) for (const z of [z0, z1]) all &= out(x, y, z);
       const idx = cz * TCHN + cx;
       if (!all) { if (runStart < 0) runStart = idx; }
-      else if (runStart >= 0) { terrainRuns.push([runStart * per, (idx - runStart) * per]); runStart = -1; }
+      else if (runStart >= 0) { terrainRuns.push([chunkFirst[runStart], chunkFirst[idx] - chunkFirst[runStart]]); runStart = -1; }
     }
-    if (runStart >= 0) terrainRuns.push([runStart * per, (TCHN * TCHN - runStart) * per]);
+    if (runStart >= 0) terrainRuns.push([chunkFirst[runStart], chunkFirst[TCHN * TCHN] - chunkFirst[runStart]]);
   }
   const FAR_N = 1024, FAR_EXT = 6400;
   const HDR = 4;
@@ -465,9 +566,9 @@
   }
 
   // Re-center the terrain grids on (fx, fz) when the player gets far from their centers.
-  function recenterTerrain(fx, fz, force = false) {
+  function recenterTerrain(fx, fz, force = false, slack = 28) {
     const nearSnap = NEAR_TEXEL * 32, farSnap = FAR_TEXEL * 64;
-    const moveNear = force || Math.max(Math.abs(fx - terrain.near[0]), Math.abs(fz - terrain.near[1])) > 28;
+    const moveNear = force || Math.max(Math.abs(fx - terrain.near[0]), Math.abs(fz - terrain.near[1])) > slack;
     const moveFar = force || Math.max(Math.abs(fx - terrain.far[0]), Math.abs(fz - terrain.far[1])) > 700;
     if (!moveNear && !moveFar) return;
 
@@ -511,7 +612,7 @@
   let craterDirty = false, craterReadPending = false;
   const craterStaging = device.createBuffer({ size: HM_N * HM_N * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
 
-  const craterU = new Float32Array(36);
+  const craterU = new Float32Array(68);
   const craterBuf = device.createBuffer({ size: craterU.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   const craterPipeline = device.createComputePipeline({
     layout: 'auto',
@@ -930,7 +1031,13 @@
   const bladeBuf = device.createBuffer({ size: GRASS_MAX * 48, usage: GPUBufferUsage.STORAGE });
   const grassArgs = device.createBuffer({ size: 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST });
   const grassArgsInit = new Uint32Array([7, 0, 0, 0]);
-  const grassBuildPipeline = device.createComputePipeline({ layout: 'auto', compute: { module: mod(S.grassBuild, 'grassBuild'), entryPoint: 'main' } });
+  const grassPipe = (code) => device.createComputePipeline({ layout: 'auto', compute: { module: mod(code, 'grassBuild'), entryPoint: 'main' } });
+  const grassFull = { n: GRASS_N, pipe: grassPipe(S.grassBuild) };
+  // Low / Medium: fewer cells to scatter and about half the blades, each a bit wider so the field stays full
+  const grassLight = MOBILE ? grassFull : { n: 1024, pipe: grassPipe(S.grassBuild
+    .replace('const GRASS_N = 1536u;', 'const GRASS_N = 1024u;').replace('const GRASS_SP = 0.092;', 'const GRASS_SP = 0.128;')
+    .replace('let width = 0.042 /', 'let width = 0.054 /')) };
+  let grassQ = grassFull;
   const grassDrawModule = mod(S.grassDraw, 'grassDraw');
   const grassDrawPipeline = device.createRenderPipeline({
     layout: 'auto',
@@ -1008,7 +1115,6 @@
     skidHead = (skidHead + 1) % SKID_MAX;
     skidCount = Math.min(SKID_MAX, skidCount + 1);
   }
-  // Missile exhaust: a short-lived flame puff and a lingering smoke trail
   // Damaged / burning car. Light damage: a thin gray wisp. Burning: short orange tongues of flame that
   // cool into thick black oily soot rolling up in a column (carried a little by the car's motion).
   function spawnSmoke(x, y, z, sev, fire, vx = 0, vz = 0) {
@@ -1024,12 +1130,97 @@
     if (Math.random() < 0.5) add(x + rand(-0.25, 0.25), y + 0.25, z + rand(-0.25, 0.25), vx * 0.4 + rand(-0.2, 0.2), rand(1.2, 2.0), vz * 0.4 + rand(-0.2, 0.2),
       rand(2.0, 3.2), 0, KIND.fire, rand(0.22, 0.36), 0.2, 0.7, 1.3, 0.8, 0.8);
   }
-  function spawnTrail(x, y, z, vx, vy, vz, motor, smoke = true) {
-    // rocket trail: a dense line of small light puffs that stay where they were left and billow out
-    if (motor) add(x + rand(-0.05, 0.05), y + rand(-0.05, 0.05), z + rand(-0.05, 0.05),
-      vx * 0.06 + rand(-0.25, 0.25), vy * 0.06 + rand(-0.1, 0.35), vz * 0.06 + rand(-0.25, 0.25),
-      rand(2.0, 3.2), 0, KIND.exhaust, rand(0.14, 0.2), 0, 0, 0.15, 2.2, rand(0.4, 0.6));
-    if (motor) add(x, y, z, vx * 0.3, vy * 0.3, vz * 0.3, rand(0.08, 0.14), 0, KIND.fire, rand(0.28, 0.42), 1.7, 3.0, 0, 3.0, 0.6);
+  // Missile plume (S.plume): nodes laid along the flight path, which then widen, thin out, drift with the wind
+  // and curl in the same eddies as their neighbours. Every pair of nodes is one ray-marched segment of smoke.
+  const PLUME_GAP = 0.9, PLUME_LIFE = 2.7, PLUME_MAX = 1024, PLUME_FLOATS = 24;
+  const plumes = [];
+  const plumeData = new Float32Array(PLUME_MAX * PLUME_FLOATS);
+  let plumeCount = 0;
+  function startPlume() { const p = { nodes: [], head: null, along: Math.random() * 50, left: 0 }; plumes.push(p); return p; }
+  function plumeNode(pl, x, y, z, dir, age) {
+    const a = pl.along;     // slow swelling along the trail, so it isn't a perfect tube
+    const k = 1 + 0.2 * Math.sin(a * 0.55) + 0.14 * Math.sin(a * 0.23 + 1.3);
+    return { x, y, z, x0: x, y0: y, z0: z, vx: -dir[0] * 7, vy: -dir[1] * 7, vz: -dir[2] * 7, age, k, lift: 2.2 + 1.8 * Math.sin(a * 0.9) * Math.sin(a * 0.41) };   // hotter lumps rise more
+  }
+  function feedPlume(pl, a, b, dir, dt) {
+    const dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2], flown = Math.hypot(dx, dy, dz);
+    let d = PLUME_GAP - pl.left;
+    for (; d <= flown; d += PLUME_GAP) {
+      const f = d / flown;
+      pl.along += PLUME_GAP;
+      pl.nodes.push(plumeNode(pl, a[0] + dx * f, a[1] + dy * f, a[2] + dz * f, dir, (1 - f) * dt));
+    }
+    pl.left = flown - (d - PLUME_GAP);
+    pl.head = plumeNode(pl, b[0], b[1], b[2], dir, 0);     // the open end follows the nozzle
+    pl.fed = true;
+    if (Math.random() < dt * 60) add(b[0], b[1], b[2], -dir[0] * 4, -dir[1] * 4, -dir[2] * 4, rand(0.05, 0.08), 0, KIND.fire, rand(0.2, 0.28), 1.7, 6.0, 0, 3.0, -0.8);
+  }
+  // Smooth landing: a burst of volumetric dust squeezed out from under the car, then a weaker one as it
+  // rolls on. Each keeps part of the car's speed, slows down and settles.
+  const PUFF_LIFE = 1.2, puffs = [];
+  function landDust(car) {
+    [[0, 1], [0.08, 0.6]].forEach(([d, k]) => schedule(d, () => {
+      puffs.push({ x: car.pos[0], z: car.pos[2], vx: car.vel[0] * 0.85, vz: car.vel[2] * 0.85, t: 0, k });
+      if (puffs.length > 6) puffs.shift();
+    }));
+  }
+  function stepPuffs(dt) {
+    const drag = Math.exp(-2.2 * dt);
+    for (const p of puffs) { p.t += dt; p.x += p.vx * dt; p.z += p.vz * dt; p.vx *= drag; p.vz *= drag; }
+    while (puffs.length && puffs[0].t > PUFF_LIFE) puffs.shift();
+    for (let i = 0; i < 6; i++) { const p = puffs[i]; uniforms.set(p ? [p.x, p.z, p.t, p.k * Math.min(1, (PUFF_LIFE - p.t) * 2)] : [0, 0, 0, 0], 364 + i * 4); }
+  }
+  function stepPlumes(dt) {
+    const wx = settings.wind, wz = settings.wind * 0.3, T = simTime * 0.5;
+    const list = [];
+    for (let i = plumes.length - 1; i >= 0; i--) {
+      const pl = plumes[i], N = pl.nodes;
+      if (dt > 0) {
+        if (!pl.fed && pl.head) { N.push(pl.head); pl.head = null; }   // the missile is gone: the end drifts off too
+        pl.fed = false;
+        const drag = Math.exp(-3 * dt);
+        for (const n of N) {
+          n.age += dt;
+          const e = 2.2 * Math.min(1, n.age * 2.5) * dt;
+          for (let o = 0, f = 0.3, amp = 1; o < 2; o++, f *= 2.1, amp *= 0.5) {
+            const X = n.x * f + o * 1.7, Y = n.y * f + o * 9.2, Z = n.z * f + o * 3.1;
+            n.vx += e * amp * (Math.sin(Y * 1.3 + T) + Math.cos(Z * 1.7 - T));
+            n.vy += e * amp * (Math.sin(Z * 1.5 + T) + Math.cos(X * 1.1 + T));
+            n.vz += e * amp * (Math.sin(X * 1.6 - T) + Math.cos(Y * 1.9 + T));
+          }
+          for (const s of shocks) {     // a blast wave passing by shoves it outward
+            if (s.R === undefined || s.t > SHOCK_LIFE) continue;
+            const ex = n.x - s.x, ez = n.z - s.z, r = Math.hypot(ex, ez) || 1, q = (r - s.R) / 4;
+            if (q * q > 6) continue;
+            const push = Math.exp(-q * q) * 90 * s.k * s.size * 20 / (20 + s.R) * dt;
+            n.vx += ex / r * push; n.vz += ez / r * push;
+          }
+          n.vx = wx + (n.vx - wx) * drag; n.vz = wz + (n.vz - wz) * drag; n.vy = n.vy * drag + n.lift * Math.exp(-n.age) * dt;
+          n.x += n.vx * dt; n.y += n.vy * dt; n.z += n.vz * dt;
+        }
+        while (N.length && N[0].age > PLUME_LIFE) N.shift();
+        if (!N.length && !pl.head) { plumes.splice(i, 1); continue; }
+      }
+      const P = pl.head ? [...N, pl.head] : N;
+      for (let k = 0; k < P.length; k++) {
+        const n = P[k], a = P[Math.max(0, k - 1)], b = P[Math.min(P.length - 1, k + 1)];
+        const tx = b.x - a.x, ty = b.y - a.y, tz = b.z - a.z, l = Math.hypot(tx, ty, tz) || 1;
+        n.tx = tx / l; n.ty = ty / l; n.tz = tz / l;
+        // bursts open behind the nozzle, then widens slowly; the same smoke in a wider tube is thinner
+        n.r = 0.16 + n.k * (0.85 * (1 - Math.exp(-5 * n.age)) + 0.24 * n.age);
+        n.d = 26 * Math.pow(0.16 / n.r, 0.75) * Math.pow(Math.max(0, 1 - n.age / PLUME_LIFE), 1.2);
+        if (k > 0) list.push([P[k - 1], n, (n.x - camPos[0]) ** 2 + (n.y - camPos[1]) ** 2 + (n.z - camPos[2]) ** 2]);
+      }
+    }
+    list.sort((p, q) => q[2] - p[2]);       // far to near, they are blended in that order
+    const from = Math.max(0, list.length - PLUME_MAX);
+    plumeCount = list.length - from;
+    for (let i = 0; i < plumeCount; i++) {
+      const [a, b] = list[from + i];
+      plumeData.set([a.x, a.y, a.z, a.r, b.x, b.y, b.z, b.r, a.tx, a.ty, a.tz, a.age, b.tx, b.ty, b.tz, b.age,
+        a.x - a.x0, a.y - a.y0, a.z - a.z0, a.d, b.x - b.x0, b.y - b.y0, b.z - b.z0, b.d], i * PLUME_FLOATS);
+    }
+    if (plumeCount) device.queue.writeBuffer(plumeBuf, 0, plumeData, 0, plumeCount * PLUME_FLOATS);
   }
   // Water splash from a tire: fine droplets in a side bow-wave and a rooster tail off the tread,
   // plus a faint veil of spray. Droplets are tiny motion-blurred streaks that catch the sky and sun.
@@ -1067,6 +1258,19 @@
     alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
   };
   const particleModule = mod(S.particles, 'particles');
+  const plumeModule = mod(S.plume, 'plume');
+  const plumePipeline = device.createRenderPipeline({
+    layout: 'auto',
+    vertex: { module: plumeModule, entryPoint: 'vs' },
+    fragment: { module: plumeModule, entryPoint: 'fs', targets: [{ format: HDR_FORMAT, blend: premultiplied }] },
+    primitive: { topology: 'triangle-list', cullMode: 'front' },
+  });
+  const plumeBuf = device.createBuffer({ size: plumeData.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+  const plumeBG = device.createBindGroup({
+    layout: plumePipeline.getBindGroupLayout(0),
+    entries: [{ binding: 0, resource: { buffer: uniformBuf } }, { binding: 1, resource: { buffer: plumeBuf } },
+      { binding: 2, resource: noise3Tex.createView() }, { binding: 3, resource: repeatSampler3 }],
+  });
   const particlePipeline = device.createRenderPipeline({
     layout: 'auto',
     vertex: { module: particleModule, entryPoint: 'vs' },
@@ -1156,10 +1360,13 @@
     curl: computePass(F.curl, ['u', 'tu', W16], 'curl'),
     forces: computePass(F.forces, ['u', 'tu', 'tu', 'tu', W16], 'forces'),
     advect: computePass(F.advectVel, ['u', 'tu', 'tf', 's', W16], 'advect'),
-    div: computePass(F.divergence, ['u', 'tu', W32], 'divergence'),
+    correctVel: computePass(F.correctVel, ['u', 'tu', 'tf', 's', W16], 'correctVel'),
+    carry: computePass(F.carry, ['u', 'tf', 'tf', 'tf', 's', W16, W16], 'carry'),
+    radiance: computePass(F.radiance, ['u', 'tu', 'tu', W16], 'radiance'),
+    div: computePass(F.divergence, ['u', 'tu', W32, 'tu'], 'divergence'),
     jacobi: computePass(F.jacobi, ['u', 'tu', 'tu', W32], 'jacobi'),
     project: computePass(F.project, ['u', 'tu', 'tu', W16], 'project'),
-    scalars: computePass(F.scalars, ['u', 'tu', 'tf', 's', W16], 'scalars'),
+    scalars: computePass(F.scalars, ['u', 'tu', 'tf', 's', W16, 'tf'], 'scalars'),
     lowres: computePass(F.lowres, ['u', 'tu', W16], 'lowres'),
     clear4: computePass(F.clear4, [W16], 'clear4'),
     clear1: computePass(F.clear1, [W32], 'clear1'),
@@ -1189,21 +1396,34 @@
     const V = tex('rgba16float'), T1 = tex('rgba16float'), T2 = tex('rgba16float'), CURL = tex('rgba16float');
     const Sc = tex('rgba16float'), S2 = tex('rgba16float');
     const DIV = tex('r32float'), P0 = tex('r32float'), P1 = tex('r32float');
-    const LOW = tex('rgba16float', [Math.ceil(nx / 2), Math.ceil(ny / 2), Math.ceil(nz / 2)]);
+    const half = [Math.ceil(nx / 2), Math.ceil(ny / 2), Math.ceil(nz / 2)];
+    const LOW = tex('rgba16float', half);
+    // carried noise coordinates (A, B) and diffused fire light: each with a second copy to write into
+    const [CA, CA2, CB, CB2, RAD, RAD2] = Array.from({ length: 6 }, () => tex('rgba16float', half));
     sim = {
       nx, ny, nz, cs,
       lowDims: [Math.ceil(nx / 2), Math.ceil(ny / 2), Math.ceil(nz / 2)],
-      textures: [V, T1, T2, CURL, Sc, S2, DIV, P0, P1, LOW],
+      textures: [V, T1, T2, CURL, Sc, S2, DIV, P0, P1, LOW, CA, CA2, CB, CB2, RAD, RAD2],
+      CA, CA2, CB, CB2, RAD, RAD2,
       S: Sc, S2, LOW,
       bg: {
         curl: bind(P_.curl, [simBuf, V, CURL]),
         forces: bind(P_.forces, [simBuf, V, CURL, Sc, T1]),
         advect: bind(P_.advect, [simBuf, T1, T1, linearClamp3, T2]),
-        div: bind(P_.div, [simBuf, T2, DIV]),
+        // the advected velocity is in T2, or in CURL once MacCormack has corrected it (the curl is no longer needed by then)
+        div: bind(P_.div, [simBuf, T2, DIV, Sc]),
+        divSharp: bind(P_.div, [simBuf, CURL, DIV, Sc]),
+        correctVel: bind(P_.correctVel, [simBuf, T1, T2, linearClamp3, CURL]),
+        hatS: bind(P_.advect, [simBuf, V, Sc, linearClamp3, T2]),
+        carry: bind(P_.carry, [simBuf, V, CA, CB, linearClamp3, CA2, CB2]),
+        radA: bind(P_.radiance, [simBuf, LOW, RAD, RAD2]),
+        radB: bind(P_.radiance, [simBuf, LOW, RAD2, RAD]),
+        shiftHalf: [[CA, CA2], [CB, CB2], [RAD, RAD2]].map(([a, b]) => [bind(P_.shift3D, [shiftHalfU, a, b]), a, b]),
         jacA: bind(P_.jacobi, [simBuf, P0, DIV, P1]),
         jacB: bind(P_.jacobi, [simBuf, P1, DIV, P0]),
         project: bind(P_.project, [simBuf, T2, P0, V]),
-        scalars: bind(P_.scalars, [simBuf, V, Sc, linearClamp3, S2]),
+        projectSharp: bind(P_.project, [simBuf, CURL, P0, V]),
+        scalars: bind(P_.scalars, [simBuf, V, Sc, linearClamp3, S2, T2]),
         lowres: bind(P_.lowres, [simBuf, Sc, LOW]),
         shiftV: bind(P_.shift3D, [shiftU, V, T1]),
         shiftS: bind(P_.shift3D, [shiftU, Sc, S2]),
@@ -1211,6 +1431,7 @@
         clears: [
           ...[V, Sc, S2].map((t) => [P_.clear4, bind(P_.clear4, [t])]),
           ...[P0, P1].map((t) => [P_.clear1, bind(P_.clear1, [t])]),
+          ...[CA, CB, RAD].map((t) => [P_.clear4, bind(P_.clear4, [t])]),
         ],
       },
     };
@@ -1226,11 +1447,16 @@
         { binding: 8, resource: repeatSampler3 },
         { binding: 9, resource: { buffer: trkBuf } },
         { binding: 10, resource: { buffer: waveBuf } },
+        { binding: 11, resource: groundMats.a.createView({ dimension: '2d-array' }) },
+        { binding: 12, resource: groundMats.n.createView({ dimension: '2d-array' }) },
+        { binding: 13, resource: repeatSampler },
       ],
     });
-    terrainBG = groundBG(terrainPipeline);
+    sim.bindGround = () => { terrainBG = groundBG(terrainPipeline); };
+    sim.bindGround();
+    grassQ = settings.quality === 'high' ? grassFull : grassLight;
     grassBuildBG = device.createBindGroup({
-      layout: grassBuildPipeline.getBindGroupLayout(0),
+      layout: grassQ.pipe.getBindGroupLayout(0),
       entries: [
         { binding: 0, resource: { buffer: uniformBuf } },
         { binding: 3, resource: LOW.createView() },
@@ -1253,9 +1479,27 @@
         { binding: 3, resource: noise3Tex.createView() },
         { binding: 4, resource: linearClamp3 },
         { binding: 5, resource: repeatSampler3 },
+        { binding: 6, resource: CA.createView() },
+        { binding: 7, resource: CB.createView() },
+        { binding: 8, resource: RAD.createView() },
+        { binding: 9, resource: { buffer: heightBuf } },
+        { binding: 10, resource: { buffer: baseBuf } },
       ],
     });
     clearSim();
+  }
+
+  const shiftHalfU = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  function shiftHalfGrids(enc, ox, oy, oz) {
+    device.queue.writeBuffer(shiftHalfU, 0, new Float32Array([ox / 2, oy / 2, oz / 2, 0]));
+    const cp = enc.beginComputePass();
+    cp.setPipeline(P_.shift3D.pipeline);
+    for (const [bg] of sim.bg.shiftHalf) {
+      cp.setBindGroup(0, bg);
+      cp.dispatchWorkgroups(...sim.lowDims.map((n) => Math.ceil(n / 4)));
+    }
+    cp.end();
+    for (const [, a, b] of sim.bg.shiftHalf) enc.copyTextureToTexture({ texture: b }, { texture: a }, sim.lowDims);
   }
 
   // Slide the smoke volume by whole cells so it stays centered on the player
@@ -1264,8 +1508,9 @@
     const wantY = cpuHeightAt(fx, fz) - 10;
     const dy = wantY - DOMAIN.min[1];
     if (Math.max(Math.abs(fx - c[0]), Math.abs(fz - c[1])) < 14 && Math.abs(dy) < 5) return;
-    const ox = Math.round((fx - c[0]) / sim.cs), oz = Math.round((fz - c[1]) / sim.cs);
-    const oy = Math.round(dy / sim.cs);
+    // even counts, so the half-resolution grids move by whole cells too
+    const even = (d) => 2 * Math.round(d / sim.cs / 2);
+    const ox = even(fx - c[0]), oz = even(fz - c[1]), oy = even(dy);
     DOMAIN.min[0] += ox * sim.cs;
     DOMAIN.min[1] += oy * sim.cs;
     DOMAIN.min[2] += oz * sim.cs;
@@ -1280,9 +1525,10 @@
     cp.end();
     const size = [sim.nx, sim.ny, sim.nz];
     enc.copyTextureToTexture({ texture: sim.bg.T1 }, { texture: sim.bg.V }, size);
+    shiftHalfGrids(enc, ox, oy, oz);
     enc.copyTextureToTexture({ texture: sim.bg.S2 }, { texture: sim.bg.Sc }, size);
     const cp2 = enc.beginComputePass();
-    for (const [pass, bg] of sim.bg.clears.slice(3)) {   // pressure: restart the warm start
+    for (const [pass, bg] of sim.bg.clears.slice(3, 5)) {   // pressure: restart the warm start
       cp2.setPipeline(pass.pipeline);
       cp2.setBindGroup(0, bg);
       cp2.dispatchWorkgroups(Math.ceil(sim.nx / 4), Math.ceil(sim.ny / 4), Math.ceil(sim.nz / 4));
@@ -1401,6 +1647,10 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
     targets = {
       w, h, hdr, depth, bloom, vol, volFront,
       volFrontView: volFront.createView(),
+      plumeBG: device.createBindGroup({
+        layout: plumePipeline.getBindGroupLayout(1),
+        entries: [{ binding: 0, resource: depth.createView() }, { binding: 1, resource: vol.createView() }, { binding: 2, resource: volFront.createView() }],
+      }),
       particleVolBG: device.createBindGroup({
         layout: particlePipeline.getBindGroupLayout(1),
         entries: [{ binding: 0, resource: vol.createView() }, { binding: 1, resource: volFront.createView() }],
@@ -1427,6 +1677,7 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
           { binding: 1, resource: bloom[0].createView() },
           { binding: 2, resource: clampSampler },
           { binding: 3, resource: { buffer: uniformBuf } },
+          { binding: 4, resource: depth.createView() },
         ],
       }),
     };
@@ -1499,7 +1750,7 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
   let scratchCount = 0;
   let ring = 0;
 
-  const KIND = { fire: 0, smoke: 1, spark: 2, debris: 3, dust: 4, flash: 5, water: 6, mist: 7, exhaust: 8 };
+  const KIND = { fire: 0, smoke: 1, spark: 2, debris: 3, dust: 4, flash: 5, water: 6, mist: 7 };
 
   // explosion particles (sparks, debris, embers, flashes, far-blast fire/smoke) can be switched off for testing;
   // the volumetric fireball/smoke, dust, water, tire and missile effects are unaffected
@@ -1534,10 +1785,18 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
   // ---------------------------------------------------------------------------
   let simTime = 0;
   const lights = [];
+  // Lit from the very first frame: explosions often start after updateScene() has run, and a light without
+  // an intensity yet is NaN on the GPU, which turned the whole screen black for one frame
+  const addLight = (l) => lights.push({ ...l, t: 0, py: l.y, intensity: l.i0 * 4 });
   const scorches = [];
   const events = []; // { t, fn }
   const emitters = [];
-  const craters = [];   // { x, z, radius, depth, age }
+  const craters = [];   // waiting to be carved: { x, z, radius, height, bowl, slope }
+  // Round crater with a raised rim: crest radius, bowl depth, rim height (m), takeoff angle of the rim (deg)
+  function addCrater(x, z, radius, depth, height, angle) {
+    const slope = 1.7 * height / Math.tan(angle * Math.PI / 180);   // the outer slope is a power curve of exponent 1.7
+    craters.push({ x, z, radius, height, bowl: depth / height, slope });
+  }
   let shakeAmp = 0;
 
   function schedule(delay, fn) { events.push({ t: simTime + delay, fn }); }
@@ -1573,15 +1832,15 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
           emitters.push({ x: sx, y: sg + sr * rand(0.6, 2.2), z: sz, radius: sr, age: 0, fuel: P.fuel * 1.1, soot: P.soot * 1.3, blast: 8, heat: 1.1, stretch: rand(1, 1.8) });
           while (emitters.length > 8) emitters.shift();
           addB(sx, sg + sr, sz, 0, 0, 0, 0.12, 0, KIND.flash, 3 * s, 1, 0, 0, 0, 0);
-          lights.push({ x: sx, y: sg + sr, z: sz, i0: 300 * power, cool: 0.4, rise: 4, maxRise: 10, t: 0 });
-          boom(0.02, power * 0.4, Math.hypot(camPos[0] - sx, camPos[2] - sz));
+          addLight({ x: sx, y: sg + sr, z: sz, i0: 300 * power, cool: 0.4, rise: 4, maxRise: 10 });
+          boom(0.02, power * 0.4, Math.hypot(camPos[0] - sx, camPos[2] - sz), sx, sz);
         });
       }
     }
     if (P.walk) {
-      const a = Math.atan2(z - camPos[2], x - camPos[0]) + rand(-1.2, 1.2), step = rand(5, 8) * s;   // walks away from the viewer
+      const a = Math.atan2(z - camPos[2], x - camPos[0]) + rand(-1.2, 1.2), step = rand(12, 16) * s;   // walks away from the viewer
       for (let i = 1; i <= P.walk; i++) {
-        schedule(i * rand(0.18, 0.3), () => detonate(x + Math.cos(a) * i * step + rand(-2, 2), z + Math.sin(a) * i * step + rand(-2, 2), power * rand(0.6, 1.1), 'highExplosive', exact));
+        schedule(i * rand(0.45, 0.6), () => detonate(x + Math.cos(a) * i * step + rand(-2, 2), z + Math.sin(a) * i * step + rand(-2, 2), power * rand(0.6, 1.1), 'highExplosive', exact));
       }
     }
     if (P.embers) {
@@ -1604,17 +1863,17 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
       });
     }
     if (P.cluster) {
-      // bomblets ripple outward over ~0.8 s
+      // two more blasts on opposite sides, well apart (three in all)
       for (let i = 0; i < P.cluster; i++) {
-        const a = (i / P.cluster) * Math.PI * 2 + rand(-0.4, 0.4), r = rand(6, 14) * s;
-        schedule(0.12 + i * 0.09 + rand(0, 0.06), () => detonate(x + Math.cos(a) * r, z + Math.sin(a) * r, power * 0.22, 'highExplosive', exact));
+        const a = (i / P.cluster) * Math.PI * 2 + rand(-0.4, 0.4), r = rand(12, 17) * s;
+        schedule((i + 1) * 0.45, () => detonate(x + Math.cos(a) * r, z + Math.sin(a) * r, power * 0.4, 'highExplosive', exact));
       }
     }
     if (P.line) {
       // fuel splash: a chain of burning blobs running away from the camera's side
       const a = rand(0, Math.PI * 2);
       for (let i = 1; i <= P.line; i++) {
-        schedule(i * 0.07, () => detonate(x + Math.cos(a) * i * 5.5 * s, z + Math.sin(a) * i * 5.5 * s, power * 0.45, 'napalmBlob', exact));
+        schedule(i * 0.4, () => detonate(x + Math.cos(a) * i * 11 * s, z + Math.sin(a) * i * 11 * s, power * 0.6, 'napalmBlob', exact));
       }
     }
     while (emitters.length > 8) emitters.shift();
@@ -1632,8 +1891,10 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
       }
     }
 
-    // Crater: carved into the heightmap over the first ~0.25 s
-    if (P.crater[1] > 0) craters.push({ x: cx, z: cz, radius: radius * P.crater[0], depth: P.crater[1] * s, age: 0 });
+    addShock(cx, cy, cz, power, P.blast);
+
+    // Crater: carved into the heightmap over the first few frames
+    if (P.crater[1] > 0) addCrater(cx, cz, radius * P.crater[0], P.crater[1] * s * rand(0.85, 1.15), P.rim[0] * s * rand(0.85, 1.2), P.rim[1] + rand(-3, 3));
     const area = s * s;
 
     // Flash
@@ -1661,7 +1922,7 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
     }
 
     // Scene light that follows the rising, cooling fireball
-    lights.push({ x: cx, y: cy + 1, z: cz, i0: 600 * P.light * power, cool: 0.35, rise: 4, maxRise: 20 * s, t: 0 });
+    addLight({ x: cx, y: cy + 1, z: cz, i0: 600 * P.light * power, cool: 0.35, rise: 4, maxRise: 20 * s });
     scorches.push([cx, cz, radius * 0.9 * P.scorch, 1]);
     if (scorches.length > 16) scorches.shift();
 
@@ -1669,7 +1930,7 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
     const dist = Math.hypot(camPos[0] - cx, camPos[1] - cy, camPos[2] - cz);
     const arrival = dist / 343;
     schedule(arrival, () => { shakeAmp = Math.min(3, shakeAmp + (1.2 * power * 40) / (dist + 20)); });
-    boom(arrival / settings.timeScale, power, dist);
+    boom(arrival / settings.timeScale, power, dist, cx, cz);
   }
 
   // Distant blast (hundreds of meters away, outside the smoke volume): particle fireball + smoke column,
@@ -1708,7 +1969,7 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
     const dist = Math.hypot(camPos[0] - x, camPos[1] - cy, camPos[2] - z);
     const arrival = dist / 343;
     schedule(arrival, () => { shakeAmp = Math.min(3, shakeAmp + (power * 30) / (dist + 20)); });
-    boom(arrival / settings.timeScale, power * 1.8, dist);
+    boom(arrival / settings.timeScale, power * 1.8, dist, x, z);
   }
 
   function randomDetonation() {
@@ -1738,6 +1999,7 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
     scorches.length = 0;
     emitters.length = 0;
     craters.length = 0;
+    plumes.length = 0; puffs.length = 0;
     clearSim();
     events.length = 0;
     scratchCount = 0;
@@ -1762,17 +2024,28 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
         d[i] = last;
       }
     }
+    if (!audio.gameOut) {   // everything but the explosions goes through here, so a close blast can push it down
+      audio.gameOut = audio.createGain();
+      audio.gameOut.connect(audio.destination);
+    }
     if (audio.state === 'suspended') audio.resume();
     loadRecordings();
   }
 
   // Real CC0 recordings (assets/sfx/rec): crashes, explosions, tire screech
   const REC = {};
+  // Explosion recordings: [start of the blast in the file (s), gain that brings them all to the same loudness]
+  const MIX = {
+    blast1: [0.002, 0.74], blast2: [0.082, 0.88], blast3: [0.212, 0.35], blast4: [0.002, 0.51], blast5: [0.032, 1.05],
+    huge1: [0.261, 0.53], huge2: [0.052, 0.71], tnt: [0.182, 0.94], crack1: [0.167, 0.96], crack2: [0.002, 4.3],
+    far1: [0.162, 1.54], far2: [0.197, 1.16], boom3: [0, 0.65], boom4: [0.057, 0.62], boom5: [0.002, 1.14],
+  };
+  const lastPick = {};
   let recLoading = false;
   function loadRecordings() {
     if (recLoading || !audio) return;
     recLoading = true;
-    const files = ['crash1', 'crash2', 'crash3', 'crash4', 'boom1', 'boom2', 'boom3', 'boom4', 'boom5', 'skid1', 'skid2',
+    const files = ['crash1', 'crash2', 'crash3', 'crash4', ...Object.keys(MIX), 'skid1', 'skid2',
       'pet_boing1', 'pet_boing2', 'pet_bonk', 'pet_dizzy', 'pet_fall', 'pet_pop', 'pet_squeak'];
     const queue = files.slice();
     const next = () => {
@@ -1791,11 +2064,16 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
   function getBoomBus() {
     if (boomBus) return boomBus;
     const comp = audio.createDynamicsCompressor();
-    comp.threshold.value = -20; comp.knee.value = 14; comp.ratio.value = 4;
+    comp.threshold.value = -14; comp.knee.value = 12; comp.ratio.value = 3;
     comp.attack.value = 0.012; comp.release.value = 0.45;
     const master = audio.createGain();
-    master.gain.value = 0.68;
-    comp.connect(master).connect(audio.destination);
+    master.gain.value = 1.5;
+    const limit = audio.createDynamicsCompressor();   // loud, but never clipping
+    limit.threshold.value = -5; limit.knee.value = 3; limit.ratio.value = 20;
+    limit.attack.value = 0.002; limit.release.value = 0.15;
+    const trim = audio.createGain();
+    trim.gain.value = 0.8;
+    comp.connect(master).connect(limit).connect(trim).connect(audio.destination);
     // reverb: 3 s of decaying, darkening noise
     const len = Math.round(audio.sampleRate * 3);
     const ir = audio.createBuffer(2, len, audio.sampleRate);
@@ -1817,7 +2095,7 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
     return boomBus;
   }
 
-  function boom(delay, power, dist) {
+  function boom(delay, power, dist, x, z) {
     if (!settings.sound || !audio || audio.state !== 'running') return;
     const bus = getBoomBus();
     const t0 = audio.currentTime + delay;
@@ -1829,8 +2107,13 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
     const slow = 1 / Math.max(settings.timeScale, 0.25);
     const pitch = (0.85 + Math.random() * 0.3) / slow;      // every boom a little different
     const near = Math.max(0, 1 - dist / 140);                  // close blasts keep some bite
+    // heard from its side of the screen (less so up close, where it surrounds you)
+    const pan = audio.createStereoPanner();
+    const side = ((x - camPos[0]) * camRight[0] + (z - camPos[2]) * camRight[2]) / Math.max(dist, 1);
+    pan.pan.value = Math.max(-0.75, Math.min(0.75, side * 0.75 * Math.min(1, dist / 40))) || 0;
+    pan.connect(bus.dry);
     const out = (node, g, send) => {
-      node.connect(g); g.connect(bus.dry);
+      node.connect(g); g.connect(pan);
       const s2 = audio.createGain(); s2.gain.value = send; g.connect(s2).connect(bus.verb);
     };
     const env = (g, peak, att, dec) => {
@@ -1851,29 +2134,49 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
     sub.type = 'sine';
     sub.frequency.setValueAtTime(58 * pitch, t0);
     sub.frequency.exponentialRampToValueAtTime(30 * pitch, t0 + 0.7 * slow);
-    const sg = audio.createGain(); env(sg, vol * (REC.boom3 ? 0.55 : 1), 0.025, 1.1 * slow);
+    const sg = audio.createGain(); env(sg, vol * (REC.blast1 ? 0.6 : 1), 0.025, 1.1 * slow);
     out(sub, sg, 0.1);
     sub.start(t0); sub.stop(t0 + 1.2 * slow);
 
-    // RECORDED BLAST: the real explosion carries the sound; the sub above adds chest weight
-    const pickRec = (names) => { const ok = names.filter((n) => REC[n]); return ok.length ? REC[ok[Math.floor(Math.random() * ok.length)]] : null; };
-    const main = power > 0.7 ? pickRec(['boom3', 'boom4', 'boom3']) : pickRec(['boom4', 'boom5', 'boom3']);
-    if (main) {
-      const play = (buf, gain, rate, lpHz, send, offset = 0, at = t0) => {
-        const src = audio.createBufferSource(); src.buffer = buf; src.playbackRate.value = rate;
-        const lp = audio.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = lpHz; lp.Q.value = 0.5;
-        const g = audio.createGain(); g.gain.value = gain;
-        src.connect(lp); out(lp, g, send);
-        src.start(at, offset);
-      };
-      // distance: darker, a bit slower, more reverb
-      const lpHz = Math.max(700, 16000 * Math.exp(-dist / 90));
-      const rate = pitch * (1 - Math.min(0.15, dist / 1500));
-      play(main, vol * 1.9, rate, lpHz, 0.25 + (1 - near) * 0.35);
-      // big blasts: a long rolling tail underneath
-      if (power > 0.9) {
-        const tailBuf = pickRec(['boom1', 'boom2']);
-        if (tailBuf) play(tailBuf, vol * 0.55, rate * 0.9, Math.min(lpHz, 2500), 0.5, 0.2, t0 + 0.08);
+    // RECORDED BLAST, in layers as in big games: crack + body + low roll + debris, each picked at random;
+    // far away they give way to a dull boom that rolls across the land
+    const pick = (group, names) => {
+      let ok = names.filter((n) => REC[n]);
+      if (ok.length > 1) ok = ok.filter((n) => n !== lastPick[group]);   // never the same take twice running
+      return ok.length ? (lastPick[group] = ok[Math.floor(Math.random() * ok.length)]) : null;
+    };
+    const rate = pitch * (1 - Math.min(0.12, dist / 1500));
+    const air = Math.max(500, 18000 * Math.exp(-dist / 110));        // the air swallows the highs
+    const layer = (name, gain, { hp = 0, lp = air, send = 0.2, at = 0, from = 0, len = 0, r = rate } = {}) => {
+      if (!name || gain < 0.004) return;
+      const [on, norm] = MIX[name], src = audio.createBufferSource();
+      src.buffer = REC[name]; src.playbackRate.value = r;
+      const f = audio.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = lp; f.Q.value = 0.5;
+      let node = src;
+      if (hp) { const h = audio.createBiquadFilter(); h.type = 'highpass'; h.frequency.value = hp; h.Q.value = 0.5; src.connect(h); node = h; }
+      node.connect(f);
+      const g = audio.createGain(), t1 = t0 + at * slow, v = gain * norm;
+      if (from) { g.gain.setValueAtTime(0.0001, t1); g.gain.linearRampToValueAtTime(v, t1 + 0.25 * slow); } else g.gain.value = v;
+      if (len) { g.gain.setValueAtTime(v, t1 + len * 0.4 * slow); g.gain.linearRampToValueAtTime(0.0001, t1 + len * slow); }
+      out(f, g, send);
+      src.start(t1, on + from);
+      if (len) src.stop(t1 + len * slow);
+    };
+    const big = power > 0.9, small = power < 0.5, busy = lastBooms.length > 3;
+    const farK = Math.min(1, Math.max(0, (dist - 90) / 160)), nearK = 1 - farK;
+    const body = pick('body', small ? ['boom3', 'boom4', 'boom5'] : ['blast1', 'blast2', 'blast3', 'blast4', 'blast5', 'boom3']);
+    if (body) {
+      layer(body, vol * 1.7 * (1 - 0.6 * farK), { send: 0.2 + farK * 0.4 });
+      if (!busy) {
+        layer(pick('crack', ['crack1', 'crack2', 'tnt']), vol * 0.9 * near * near, { hp: 700, send: 0.12, len: 0.5, r: rate * 1.05 });
+        if (!small) layer('tnt', vol * 1.1 * near, { hp: 350, at: 0.35, from: 0.5, len: 6, send: 0.3 });     // stones raining down
+        if (big) layer(pick('huge', ['huge1', 'huge2']), vol * 1.1 * nearK, { lp: Math.min(air, 900), at: 0.04, send: 0.35 });
+        layer(pick('far', ['far1', 'far2']), vol * 1.5 * farK, { lp: Math.min(air, 1200), send: 0.6 });
+      }
+      // a close blast drowns out the engine and the tires for a moment
+      if (audio.gameOut && near > 0.4 && !small) {
+        const q = audio.gameOut.gain, low = 1 - 0.8 * near * Math.min(1, power);
+        q.cancelScheduledValues(t0); q.setTargetAtTime(low, t0, 0.02); q.setTargetAtTime(1, t0 + 0.35 * slow, 0.5 * slow);
       }
       return;
     }
@@ -1888,14 +2191,14 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
     pu.start(t0); pu.stop(t0 + 0.4 * slow);
 
     // 3. Warm body: low-passed noise, darker with distance
-    const body = noise(pitch);
+    const thud = noise(pitch);
     const bl = audio.createBiquadFilter();
     bl.type = 'lowpass'; bl.Q.value = 0.6;
     bl.frequency.setValueAtTime(Math.max(220, 1100 - dist * 4) * pitch, t0);
     bl.frequency.exponentialRampToValueAtTime(70, t0 + 1.8 * slow);
     const bg = audio.createGain(); env(bg, vol * 0.9, 0.03, 2.4 * slow);
-    body.connect(bl); out(bl, bg, 0.45);
-    body.start(t0, off); body.stop(t0 + 2.6 * slow);
+    thud.connect(bl); out(bl, bg, 0.45);
+    thud.start(t0, off); thud.stop(t0 + 2.6 * slow);
 
     // 4. A soft crack up close only (short, band-limited, never harsh)
     if (near > 0.05) {
@@ -1948,29 +2251,60 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
 
     for (const s of scorches) s[3] = Math.max(0.35, s[3] - dt * 0.004);
 
-    // Craters forming this frame: add the slice of depth for [age, age + dt]
-    const FORM = 0.25;
-    let nc = 0;
+    // Craters burst open: most of the way in the first frames, then they settle. Timed in real seconds, so slow
+    // motion doesn't drag it out (at most 8 at once, the rest wait their turn)
+    const FORM = 0.16, nowC = performance.now();
+    const stepC = Math.min(1 / 30, (nowC - (craters.last || nowC)) / 1000 || 1 / 60);
+    craters.last = nowC;
     craterU.fill(0);
-    for (const c of craters) {
-      const a0 = Math.min(c.age, FORM), a1 = Math.min(c.age + dt, FORM);
-      c.age += dt;
-      if (a1 > a0 && nc < 8) {
-        craterU.set([c.x, c.z, c.radius, (c.depth * a1) / FORM], 4 + nc * 4);
+    let nc = 0;
+    if (dt > 0) {
+      for (const c of craters.slice(0, 8)) {
+        c.age = Math.min(1, (c.age || 0) + stepC / FORM);
+        craterU.set([c.x, c.z, c.radius, c.height * (1 - Math.pow(1 - c.age, 2.5))], 4 + nc * 4);
+        craterU.set([c.bowl, c.slope], 36 + nc * 4);
         nc++;
       }
+      for (let k = craters.length - 1; k >= 0; k--) if (craters[k].age >= 1) craters.splice(k, 1);
     }
     craterU[0] = nc;
     if (nc > 0) craterDirty = true;
-    while (craters.length && craters[0].age > FORM) craters.shift();
     device.queue.writeBuffer(craterBuf, 0, craterU);
 
     for (const e of emitters) e.age += dt;
     while (emitters.length && emitters[0].age > 0.6) emitters.shift();
   }
 
+  const CARRY_PERIOD = 1.6, carryPhase = { p: 0.25, w: 0.5 };
+  // Blast waves: very fast at first (Sedov-Taylor, R ~ t^2/5), then steady, fading as they spread. Real ones
+  // travel at 343 m/s and are gone in a few frames: these are slowed down to be seen.
+  const SHOCK_SPEED = 95, SHOCK_LIFE = 0.85;   // m/s, seconds the ring is visible
+  const SWAY_LIFE = 3.2;   // seconds until the grass it flattened has settled again
+  const shocks = [];
+  function addShock(x, y, z, power, blast) {
+    if (power < 0.5) return;   // bomblets and fuel splashes: too small
+    shocks.push({ x, y, z, size: Math.cbrt(power), k: Math.min(1.7, blast / 30), t: 0 });
+    if (shocks.length > 4) shocks.shift();
+  }
+  function stepShocks(dt) {
+    for (const s of shocks) s.t += dt;
+    while (shocks.length && shocks[0].t > SWAY_LIFE) shocks.shift();
+    for (let i = 0; i < 4; i++) {
+      const s = shocks[i], o = 256 + i * 4;
+      if (!s) { uniforms.fill(0, o, o + 4); uniforms[272 + i] = 0; uniforms[280 + i] = 0; continue; }
+      const R = 7 * s.size * Math.pow(Math.min(s.t / 0.05, 1), 0.4) + SHOCK_SPEED * Math.max(0, s.t - 0.05);
+      s.R = R;
+      uniforms[o] = s.x; uniforms[o + 1] = s.y; uniforms[o + 2] = s.z; uniforms[o + 3] = R;
+      uniforms[272 + i] = 2.0 * s.size * s.k * 20 / (20 + R) * Math.max(0, 1 - s.t / SHOCK_LIFE);
+      uniforms[280 + i] = s.size * (0.6 + 0.8 * s.k) * Math.min(1, (SWAY_LIFE - s.t) * 2);
+    }
+  }
+
   function writeUniforms(dt) {
     const u = uniforms;
+    stepShocks(dt);
+    stepPlumes(dt);
+    stepPuffs(dt);
     u.set(viewProj, 0);
     u.set(invViewProj, 16);
     u.set(camPos, 32); u[35] = simTime;
@@ -2018,6 +2352,17 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
     const su = simU;
     su[0] = sim.nx; su[1] = sim.ny; su[2] = sim.nz; su[3] = Math.min(fluidSched.acc, 1 / 12);
     if (fluidSched.run) fluidSched.acc = 0;
+    // carried noise: each set restarts when its weight is zero (A at phase 0, B at phase 0.5)
+    su[85] = su[86] = 0;
+    if (fluidSched.run) {
+      const p0 = carryPhase.p, p1 = p0 + su[3] / CARRY_PERIOD;
+      if (p0 < 0.5 && p1 >= 0.5) su[86] = 1;
+      if (p1 >= 1) su[85] = 1;
+      carryPhase.p = p1 % 1;
+      carryPhase.w = 1 - Math.abs(2 * carryPhase.p - 1);
+    }
+    u[276] = carryPhase.w; u[277] = settings.algo; su[87] = settings.algo;
+    device.queue.writeBuffer(uniformBuf, 276 * 4, u, 276, 2);
     su[4] = sim.cs; su[5] = simTime; su[6] = 5.0; su[7] = 0.7;
     su[8] = settings.turbulence; su[9] = 0.3; su[10] = 0.01; su[11] = 0.06;
     su[12] = settings.wind; su[13] = 0; su[14] = settings.wind * 0.3; su[15] = emitters.length;
@@ -2174,9 +2519,9 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
     stepWaves(cp, dt);
     if (!SKIP.grass) {
       device.queue.writeBuffer(grassArgs, 0, grassArgsInit);
-      cp.setPipeline(grassBuildPipeline);
+      cp.setPipeline(grassQ.pipe);
       cp.setBindGroup(0, grassBuildBG);
-      cp.dispatchWorkgroups(GRASS_N / 16, GRASS_N / 16);
+      cp.dispatchWorkgroups(grassQ.n / 16, grassQ.n / 16);
     }
     if (rutCount > 0) {
       rutU[0] = rutCount;
@@ -2201,10 +2546,13 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
     run(P_.curl, sim.bg.curl);
     run(P_.forces, sim.bg.forces);
     run(P_.advect, sim.bg.advect);
-    run(P_.div, sim.bg.div);
+    const sharp = using(A.sharp);
+    if (sharp) run(P_.correctVel, sim.bg.correctVel);
+    run(P_.div, sharp ? sim.bg.divSharp : sim.bg.div);
     const iters = fluidSched.iters;
     for (let i = 0; i < iters; i++) run(P_.jacobi, i % 2 === 0 ? sim.bg.jacA : sim.bg.jacB);
-    run(P_.project, sim.bg.project);
+    run(P_.project, sharp ? sim.bg.projectSharp : sim.bg.project);
+    if (sharp) run(P_.advect, sim.bg.hatS);
     run(P_.scalars, sim.bg.scalars);
     }
     cp.end();
@@ -2213,8 +2561,25 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
     const cp2 = enc.beginComputePass({ timestampWrites: tw('fluid lowres') });
     cp2.setPipeline(P_.lowres.pipeline);
     cp2.setBindGroup(0, sim.bg.lowres);
-    cp2.dispatchWorkgroups(Math.ceil(sim.lowDims[0] / 4), Math.ceil(sim.lowDims[1] / 4), Math.ceil(sim.lowDims[2] / 4));
+    const lowGroups = sim.lowDims.map((n) => Math.ceil(n / 4));
+    cp2.dispatchWorkgroups(...lowGroups);
+    if (using(A.detail)) {
+      cp2.setPipeline(P_.carry.pipeline);
+      cp2.setBindGroup(0, sim.bg.carry);
+      cp2.dispatchWorkgroups(...lowGroups);
+    }
+    if (using(A.light)) {
+      cp2.setPipeline(P_.radiance.pipeline);
+      for (let i = 0; i < 6; i++) {   // even count: ends in RAD, which the volume reads and the next frame continues from
+        cp2.setBindGroup(0, i % 2 ? sim.bg.radB : sim.bg.radA);
+        cp2.dispatchWorkgroups(...lowGroups);
+      }
+    }
     cp2.end();
+    if (using(A.detail)) {
+      enc.copyTextureToTexture({ texture: sim.CA2 }, { texture: sim.CA }, sim.lowDims);
+      enc.copyTextureToTexture({ texture: sim.CB2 }, { texture: sim.CB }, sim.lowDims);
+    }
     }
 
     const main = enc.beginRenderPass({
@@ -2229,7 +2594,7 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
       main.setPipeline(terrainPipeline);
       main.setBindGroup(0, terrainBG);
       main.setIndexBuffer(terrainIB, 'uint32');
-      if (window.__noCull) { terrainRuns.length = 0; terrainRuns.push([0, TER_N * TER_N * 6]); } else cullTerrain(viewProj);
+      if (window.__noCull) { terrainRuns.length = 0; terrainRuns.push([0, chunkFirst[TCHN * TCHN]]); } else cullTerrain(viewProj);
       for (const [first, count] of terrainRuns) main.drawIndexed(count, 1, first);
       window.__terrainTris = terrainRuns.reduce((a, r) => a + r[1], 0) / 3;
     }
@@ -2296,6 +2661,15 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
       up.setBindGroup(0, targets.volUpBG);
       up.draw(3);
       up.end();
+    }
+
+    if (plumeCount && !SKIP.plume) {
+      const pl = enc.beginRenderPass({ colorAttachments: [{ view: targets.hdrView, loadOp: 'load', storeOp: 'store' }], timestampWrites: tw('missile plumes') });
+      pl.setPipeline(plumePipeline);
+      pl.setBindGroup(0, plumeBG);
+      pl.setBindGroup(1, targets.plumeBG);
+      pl.draw(36, plumeCount);
+      pl.end();
     }
 
     const pp = enc.beginRenderPass({
@@ -2475,6 +2849,9 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
   qualitySel.addEventListener('change', () => { settings.quality = qualitySel.value; createSim(); createTargets(); });
   // Menu icons (inline SVG, drawn with the current text color)
   const ICONS = {
+    full: '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>',
+    unfull: '<path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/>',
+    car: '<path d="M3 16v-4l2-5h14l2 5v4z"/><path d="M4 12h16"/><path d="M6 16v2M18 16v2"/>',
     cog: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>',
     sound: '<path d="M11 5 6 9H2v6h4l5 4V5z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M19 5a10 10 0 0 1 0 14"/>',
     muted: '<path d="M11 5 6 9H2v6h4l5 4V5z"/><line x1="22" y1="9" x2="16" y2="15"/><line x1="16" y1="9" x2="22" y2="15"/>',
@@ -2501,6 +2878,63 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
   setShake(settings.shake);
   shakeBtn.addEventListener('click', (e) => { e.stopPropagation(); setShake(!settings.shake); });
   window.addEventListener('keydown', (e) => { if (e.key.toLowerCase() === 'k' && !e.ctrlKey && !e.metaKey && !e.repeat && !(e.target instanceof HTMLInputElement)) setShake(!settings.shake); });
+  // Rival car: on/off, remembered
+  try { settings.rival = localStorage.getItem('boomrun.rival') !== '0'; } catch (e) { settings.rival = true; }
+  const rivalBtn = document.getElementById('rivalBtn');
+  const rivalChk = document.getElementById('rival');
+  function setRival(on) {
+    settings.rival = on;
+    rivalChk.checked = on;
+    rivalBtn.querySelector('.cap').textContent = on ? 'Rival car' : 'No rival';
+    rivalBtn.classList.toggle('off', !on);
+    try { localStorage.setItem('boomrun.rival', on ? '1' : '0'); } catch (e) { /* storage blocked */ }
+  }
+  setRival(settings.rival);
+  rivalChk.addEventListener('change', () => setRival(rivalChk.checked));
+  rivalBtn.addEventListener('click', (e) => { e.stopPropagation(); setRival(!settings.rival); });
+  // Full screen (Esc leaves it). Not remembered: browsers only allow it on a click or a key press.
+  const fullBtn = document.getElementById('fullBtn');
+  const rootEl = document.documentElement;
+  const isFull = () => !!(document.fullscreenElement || document.webkitFullscreenElement);
+  function toggleFull() {
+    const p = isFull() ? (document.exitFullscreen || document.webkitExitFullscreen).call(document)
+      : (rootEl.requestFullscreen || rootEl.webkitRequestFullscreen).call(rootEl, { navigationUI: 'hide' });
+    if (p && p.catch) p.catch((e) => console.warn('Full screen refused:', e.message));
+  }
+  const showFull = () => {
+    setIcon(fullBtn.querySelector('.ic'), isFull() ? 'unfull' : 'full');
+    fullBtn.querySelector('.cap').textContent = isFull() ? 'Exit full screen' : 'Full screen';
+  };
+  if (!rootEl.requestFullscreen && !rootEl.webkitRequestFullscreen) fullBtn.hidden = true;   // e.g. Safari on iPhone
+  else {
+    showFull();
+    fullBtn.addEventListener('click', (e) => { e.stopPropagation(); toggleFull(); fullBtn.blur(); });
+    for (const ev of ['fullscreenchange', 'webkitfullscreenchange']) document.addEventListener(ev, showFull);
+    window.addEventListener('keydown', (e) => { if (e.key.toLowerCase() === 'v' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.repeat && !(e.target instanceof HTMLInputElement)) toggleFull(); });
+  }
+  // Explosion look: a ready-made choice (B goes through them), or any mix with the boxes
+  const lookSel = document.getElementById('boomLook');
+  const lookBoxes = [...document.querySelectorAll('[data-algo]')];
+  for (const k in BOOM_LOOKS) lookSel.add(new Option(BOOM_LOOKS[k].label, k));
+  lookSel.add(new Option('Custom mix', 'custom'));
+  function setLook(mask, tell) {
+    settings.algo = mask;
+    const k = Object.keys(BOOM_LOOKS).find((n) => BOOM_LOOKS[n].mask === mask) || 'custom';
+    lookSel.value = k;
+    lookSel.options[lookSel.options.length - 1].disabled = k !== 'custom';
+    for (const b of lookBoxes) b.checked = using(A[b.dataset.algo]);
+    try { localStorage.setItem('boomrun.look', mask); } catch (e) { /* storage blocked */ }
+    if (tell && game && game.popup) game.popup('EXPLOSIONS: ' + BOOM_LOOKS[k].label.toUpperCase());
+  }
+  setLook(settings.algo);
+  window.__setLook = (k) => setLook(BOOM_LOOKS[k].mask);
+  lookSel.addEventListener('change', () => { if (BOOM_LOOKS[lookSel.value]) setLook(BOOM_LOOKS[lookSel.value].mask); });
+  for (const b of lookBoxes) b.addEventListener('change', () => setLook(b.checked ? settings.algo | A[b.dataset.algo] : settings.algo & ~A[b.dataset.algo]));
+  window.addEventListener('keydown', (e) => {
+    if (e.key.toLowerCase() !== 'b' || e.ctrlKey || e.metaKey || e.altKey || e.repeat || e.target instanceof HTMLInputElement) return;
+    const ks = Object.keys(BOOM_LOOKS), i = ks.indexOf(lookSel.value);
+    setLook(BOOM_LOOKS[ks[(i + 1) % ks.length]].mask, true);
+  });
   const bqBtn = document.getElementById('boomQBtn');
   function setBoomQuality(q) {
     settings.boomQ = q;
@@ -2569,6 +3003,7 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
     n: () => newWorld(),
     p: () => setBoomParticles(!settings.boomParticles),
     k: () => setShake(!settings.shake),
+    i: () => setRival(!settings.rival),
     g: () => cycleBoomQ(),
     l: () => toggleNight(),
   };
@@ -2625,6 +3060,10 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
     game.update(dt);
     const c1 = performance.now();
 
+    // Resizing the canvas wipes it, so this has to come before the frame is drawn: done after, the
+    // browser showed one empty frame at every resolution step (a flash, mostly at speed)
+    adaptResolution(now);
+
     // Unbounded world: terrain grids, smoke volume and terrain mesh follow the player
     const f = game.focus();
     recenterTerrain(f[0], f[1]);
@@ -2649,21 +3088,29 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
       (dyn.iv || (dyn.iv = [])).push(realDt * 1000);
       if (dyn.iv.length >= 60) { const v = dyn.iv.slice().sort((a, b) => a - b)[30]; dyn.vsync = v < 11 ? 1000 / 120 : v < 14 ? 1000 / 90 : 1000 / 60; }
     }
-    adaptResolution(now);
     requestAnimationFrame(frame);
   }
 
   createSim();
+  loadGroundMats().catch((e) => console.warn('Ground textures unavailable, keeping the plain ground:', e));
   createTargets();
 
   const game = window.createGame({
     detonate: (x, z, power, preset, exact) => detonate(x, z, power, preset, exact),
+    // (cx, cz): a point between the car and the crater. The editable ground is moved there first if
+    // needed, so that a distant crater can't fall partly outside it.
+    addJumpCrater: (x, z, radius, depth, height, angle, cx, cz) => {
+      recenterTerrain(cx, cz, false, 8);
+      addCrater(x, z, radius, depth, height, angle);
+    },
     clearScene,
     heightAt: cpuHeightAt,
     presets: PRESETS,
     domainHalf: DOMAIN.width / 2,
     mobile: MOBILE,
-    addRut, addSkid, spawnDust, detonateFar, addPrint, spawnTrail, setDents, setDentFrame, addTrailSeg,
+    shocks: () => shocks,
+    setPads: (a) => uniforms.set(a, 284),
+    addRut, addSkid, spawnDust, detonateFar, addPrint, startPlume, feedPlume, landDust, setDents, setDentFrame, addTrailSeg,
     waterAt: cpuWaterAt, addWaveDrop, spawnSplash, spawnSmoke, stampWater,
     // glass shard: tiny glinting fleck, ballistic, settles on the ground
     spawnGlass: (x, y, z, vx, vy, vz) => add(x, y, z, vx, vy, vz, 1.4 + Math.random() * 1.2, 0, 9, 0.012 + Math.random() * 0.01, 0, 0, 0, 0.3, 0),
@@ -2677,6 +3124,7 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
     audio: () => audio,
     rec: (name) => REC[name] || null,
     soundOn: () => settings.sound,
+    rival: () => settings.rival,
   });
 
   cam.dist = 85; cam.pitch = 0.22; cam.target = [0, 8, 0];
