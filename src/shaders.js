@@ -207,8 +207,9 @@ fn roadDXi(z: f32, i: i32) -> f32 {
 }
 fn nearestRoad(xz: vec2f) -> i32 {
   let d0 = abs(xz.x - roadX(xz.y));
-  if (d0 < 100.0) { return 0; }
-  return select(2, 1, xz.x > roadX(xz.y));
+  if (d0 < 45.0) { return 0; }        // the roads are always further apart than twice this
+  let i = select(2, 1, xz.x > roadX(xz.y));
+  return select(0, i, abs(xz.x - roadXi(xz.y, i)) < d0);
 }
 // Signed distance across the nearest road (good near it, rough far away)
 fn roadSD(xz: vec2f) -> f32 {
@@ -684,11 +685,12 @@ fn baseHeightRaw(xz: vec2f, far: bool) -> f32 {
   let xo = xz + TOFF;
   var h = (fbm(xo * 0.0042 + vec2f(3.1, 7.7), 4) - 0.5) * 36.0;
   h += (fbm(xo * 0.017 + vec2f(9.0, 1.0), 3) - 0.5) * 7.0;
-  // Ridged mountain ranges in some regions (the road goes around them)
+  // Ridged mountain ranges in some regions (the road goes around them). Broad and smooth enough for the car to
+  // climb: a higher frequency, more octaves or more height quickly turns them into walls
   let region = smoothstep(0.55, 0.75, fbm(xo * 0.0006 + vec2f(41.0, 13.0), 3)) * smoothstep(30.0, 160.0, rd);
   if (region > 0.0) {
-    let ridge = 1.0 - abs(fbm(xo * 0.0019 + vec2f(5.0, 11.0), 5) * 2.0 - 1.0);
-    h += ridge * ridge * 120.0 * region;
+    let ridge = 1.0 - abs(fbm(xo * 0.0015 + vec2f(5.0, 11.0), 3) * 2.0 - 1.0);
+    h += ridge * ridge * 62.0 * region;
   }
   // Slightly calmer right at the start so the first jump is clean
   h *= mix(0.45, 1.0, smoothstep(20.0, 80.0, length(xz)));
@@ -711,7 +713,7 @@ fn baseHeightRaw(xz: vec2f, far: bool) -> f32 {
 }
 
 // ---- Puddles (baked into the fine grid): carved basins holding water at a flat level
-struct Pud { c: vec2f, rad: vec2f, dir: vec2f, depth: f32, ok: f32 };
+struct Pud { c: vec2f, rad: vec2f, dir: vec2f, depth: f32, ok: f32 };   // ok: 0 none, 1 puddle, 2 pond
 const PUD_CELL = 30.0;
 fn roadPuddle(k: i32) -> Pud {
   var p = Pud(vec2f(0.0), vec2f(1.0), vec2f(0.0, 1.0), 0.0, 0.0);
@@ -728,7 +730,7 @@ fn roadPuddle(k: i32) -> Pud {
 }
 fn fieldPuddle(ci: vec2i) -> Pud {
   var p = Pud(vec2f(0.0), vec2f(1.0), vec2f(0.0, 1.0), 0.0, 0.0);
-  if (hashI(ci + vec2i(401, 77)) > 0.3) { return p; }
+  if (hashI(ci + vec2i(401, 77)) > 0.42) { return p; }
   p.c = (vec2f(ci) + 0.2 + 0.6 * vec2f(hashI(ci + vec2i(5, 91)), hashI(ci + vec2i(63, 8)))) * PUD_CELL;
   if (abs(roadSD(p.c)) < 14.0 || rampAt(p.c).h > 0.01 || desertAt(p.c) > 0.25) { return p; }
   let a = hashI(ci + vec2i(12, 34)) * 6.2831853;
@@ -736,6 +738,12 @@ fn fieldPuddle(ci: vec2i) -> Pud {
   p.rad = vec2f(1.8 + 2.4 * hashI(ci + vec2i(7, 7)), 2.4 + 3.2 * hashI(ci + vec2i(9, 2)));
   p.depth = 0.18;
   p.ok = 1.0;
+  // about a third are ponds, kept further from the road (any wider and they'd outgrow the cells looked up in bakeNearHeight)
+  if (hashI(ci + vec2i(218, 55)) < 0.35) {
+    p.rad = vec2f(5.0 + 3.0 * hashI(ci + vec2i(7, 7)), 6.5 + 4.0 * hashI(ci + vec2i(9, 2)));
+    p.depth = 0.35;
+    p.ok = select(0.0, 2.0, abs(roadSD(p.c)) > 7.0 + 1.6 * p.rad.y);
+  }
   return p;
 }
 // hw = (terrain height, water level): carve a smooth basin whose water level never tops its rim
@@ -758,13 +766,24 @@ fn applyPuddle(xz: vec2f, p: Pud, hw: vec2f, isRoad: bool) -> vec2f {
   let r1 = baseHeightRaw(p.c - ax, false);
   let r2 = baseHeightRaw(p.c + sx, false);
   let r3 = baseHeightRaw(p.c - sx, false);
-  let lo = min(min(r0, r1), min(r2, r3));
-  let hi = max(max(r0, r1), max(r2, r3));
-  if (hi - lo > select(0.3, 0.45, isRoad)) { return hw; }
+  var lo = min(min(r0, r1), min(r2, r3));
+  var hi = max(max(r0, r1), max(r2, r3));
+  let pond = p.ok > 1.5;
+  if (pond) {      // wide: check the diagonals too, and that no ramp stands on the banks
+    for (var i = 0; i < 4; i++) {
+      let q = ax * select(-1.0, 1.0, (i & 1) == 0) + sx * select(-1.0, 1.0, (i & 2) == 0);
+      let r = baseHeightRaw(p.c + q * 0.71, false);
+      lo = min(lo, r);
+      hi = max(hi, r);
+      if (rampAt(p.c + q * 1.2).h + rampAt(p.c + q * 0.71).h > 0.01) { return hw; }
+    }
+    if (rampAt(p.c + ax * 1.6).h + rampAt(p.c - ax * 1.6).h + rampAt(p.c + sx * 1.6).h + rampAt(p.c - sx * 1.6).h > 0.01) { return hw; }
+  }
+  if (hi - lo > select(select(0.4, 0.45, isRoad), 1.0, pond)) { return hw; }
   if (rampAt(p.c + ax).h + rampAt(p.c - ax).h + rampAt(p.c + sx).h + rampAt(p.c - sx).h + rampAt(p.c).h > 0.01) { return hw; }
   let level = min(lo, c0) - 0.015;
   // Basin: dips below the level inside, then rises gently back to the land around it
-  var floorH = level + (e - 1.0) * 0.6;
+  var floorH = level + (e - 1.0) * select(max(0.6, (hi - lo + 0.1) / 0.3), 0.6, isRoad);   // the bank reaches the land around it
   if (e < 1.0) { floorH = level - p.depth * pow(1.0 - e * e, 0.6); }
   let h = min(hw.x, floorH);
   var w = hw.y;
@@ -1601,7 +1620,7 @@ fn cloudShadow(p: vec3f) -> f32 {
   return exp(-od * 2.3);
 }
 `;
-  // Turbo pads: placed by game.js (updatePads). Returns (mask, along -0.5..0.5, across -0.5..0.5, 0)
+  // Turbo pads: placed by game/pads.js (updatePads). Returns (mask, along -0.5..0.5, across -0.5..0.5, 0)
   const PADS = /* wgsl */ `
 const PAD_LEN = 8.0;
 const PAD_W = 5.0;

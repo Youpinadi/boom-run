@@ -93,11 +93,20 @@ Then open http://localhost:8123. Add `?seed=1234` to the URL to pick a terrain, 
 
 - `index.html`, `style.css`: page, HUD and settings menu
 - `src/main.js`: WebGPU setup, render loop, explosions, audio
-- `src/game.js`: car physics, rival car, stunts, damage, camera
+- `src/game/`: the game, one ES module per subject. `index.js` is the entry point, `api.js` what the engine offers it
+  - Car: `physics.js`, `air.js` (rolls, air trim, landings, tricks), `damage.js`, `wreck.js`, `tires.js`, `boost.js`
+  - World: `world.js` (road, regions), `ramps.js`, `pads.js`, `weeds.js`, `loops.js`
+  - Others on the road: `rival.js`, `animals.js`, `bombs.js`, `missiles.js`
+  - Player: `input.js`, `hud.js`, `dom.js`, `camera.js`, `flow.js` (start, repair, game over)
+  - Sound: `engine-sound.js`, `crash-sound.js`
+  - Shared: `config.js`, `state.js`, `math.js`, `update.js` (one frame), `render.js`
 - `src/shaders.js`: WGSL for terrain, sky, grass, particles, car, post-processing
 - `src/fluid.js`: fluid solver and volumetric ray-marcher
 - `src/dash.js`: SVG instrument cluster
 - `src/math.js`: matrix helpers
+
+A module can read another's `let` but not assign it: that goes through a `setX` function next to the variable.
+When adding a module to `src/game/`, also add its `modulepreload` line in `index.html`.
 
 ## Credits
 

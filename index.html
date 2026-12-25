@@ -12,6 +12,36 @@
   <title>Boom Run — WebGPU</title>
   <meta name="claude:search" content="Boom Run is a third-person 4x4 driving game rendered with WebGPU: dodge falling bombs whose red rings mark the impact, while volumetric fireballs and smoke erupt around you. Drive endless rolling hills with ramps, quarter-pipes and banked curves, do flips for stunt points, drift and leave skid marks. Works with keyboard or touch controls on phones." />
   <link rel="stylesheet" href="style.css" />
+  <!-- the game's modules, fetched together instead of one import level at a time -->
+  <link rel="modulepreload" href="src/game/air.js">
+  <link rel="modulepreload" href="src/game/animals.js">
+  <link rel="modulepreload" href="src/game/api.js">
+  <link rel="modulepreload" href="src/game/bombs.js">
+  <link rel="modulepreload" href="src/game/boost.js">
+  <link rel="modulepreload" href="src/game/camera.js">
+  <link rel="modulepreload" href="src/game/config.js">
+  <link rel="modulepreload" href="src/game/crash-sound.js">
+  <link rel="modulepreload" href="src/game/damage.js">
+  <link rel="modulepreload" href="src/game/dom.js">
+  <link rel="modulepreload" href="src/game/engine-sound.js">
+  <link rel="modulepreload" href="src/game/flow.js">
+  <link rel="modulepreload" href="src/game/hud.js">
+  <link rel="modulepreload" href="src/game/index.js">
+  <link rel="modulepreload" href="src/game/input.js">
+  <link rel="modulepreload" href="src/game/loops.js">
+  <link rel="modulepreload" href="src/game/math.js">
+  <link rel="modulepreload" href="src/game/missiles.js">
+  <link rel="modulepreload" href="src/game/pads.js">
+  <link rel="modulepreload" href="src/game/physics.js">
+  <link rel="modulepreload" href="src/game/ramps.js">
+  <link rel="modulepreload" href="src/game/render.js">
+  <link rel="modulepreload" href="src/game/rival.js">
+  <link rel="modulepreload" href="src/game/state.js">
+  <link rel="modulepreload" href="src/game/tires.js">
+  <link rel="modulepreload" href="src/game/update.js">
+  <link rel="modulepreload" href="src/game/weeds.js">
+  <link rel="modulepreload" href="src/game/world.js">
+  <link rel="modulepreload" href="src/game/wreck.js">
 </head>
 <body>
   <canvas id="scene"></canvas>
@@ -124,7 +154,6 @@
   <script src="src/shaders.js"></script>
   <script src="src/fluid.js"></script>
   <script src="src/dash.js"></script>
-  <script src="src/game.js"></script>
   <script src="src/main.js"></script>
 </body>
 </html>

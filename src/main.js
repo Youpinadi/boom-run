@@ -13,6 +13,7 @@
     fail('WebGPU is not available in this browser.<br>Use a recent Chrome, Edge, or Safari (26+), served from <code>localhost</code> or https.');
     return;
   }
+  let game = null;   // set once the game's modules are loaded (at the very end)
   const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
   if (!adapter) { fail('No WebGPU adapter found (GPU blocked or unsupported).'); return; }
   const PROFILE = /[?&]profile/.test(location.search) && adapter.features.has('timestamp-query');
@@ -3095,7 +3096,9 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
   loadGroundMats().catch((e) => console.warn('Ground textures unavailable, keeping the plain ground:', e));
   createTargets();
 
-  const game = window.createGame({
+  // The game's modules use `api` as soon as they load, so it is filled in first
+  const { api } = await import('./game/api.js');
+  Object.assign(api, {
     detonate: (x, z, power, preset, exact) => detonate(x, z, power, preset, exact),
     // (cx, cz): a point between the car and the crater. The editable ground is moved there first if
     // needed, so that a distant crater can't fall partly outside it.
@@ -3126,6 +3129,8 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
     soundOn: () => settings.sound,
     rival: () => settings.rival,
   });
+  const { createGame } = await import('./game/index.js');
+  game = createGame();
 
   cam.dist = 85; cam.pitch = 0.22; cam.target = [0, 8, 0];
   updateCamera(0);

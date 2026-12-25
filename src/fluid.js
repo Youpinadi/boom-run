@@ -658,7 +658,12 @@ fn marchDust(ro: vec3f, rd: vec3f, tEnd: f32, jitter: f32) -> Dust {
   t1 = min(t1, tEnd);
   if (t >= t1) { return o; }
   let e = ro.xz + rd.xz * t1;
-  let tint = mix(vec3f(0.36, 0.235, 0.15), vec3f(0.44, 0.345, 0.24), sandAt(e));
+  // the colour of the ground it's lifted from: soil, sand, red clay, white salt or black gravel
+  let bm = biome(e);
+  var tint = mix(vec3f(0.36, 0.235, 0.15), vec3f(0.44, 0.345, 0.24), sandAt(e));
+  tint = mix(tint, vec3f(0.42, 0.2, 0.115), saturate(bm.x));
+  tint = mix(tint, vec3f(0.56, 0.52, 0.45), saturate(bm.y));
+  tint = mix(tint, vec3f(0.13, 0.12, 0.115), saturate(bm.z));
   let sun = sunDir();
   let cosT = dot(rd, sun);
   let ph = 0.6 + 0.16 * hg(cosT, 0.7) + 0.4 * hg(cosT, -0.25);
