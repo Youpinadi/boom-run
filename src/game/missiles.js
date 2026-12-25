@@ -11,6 +11,7 @@ import { cine, cineCooldown, setBlastFocus, startPetCine } from './camera.js';
 import { ROOT, SQUASH } from './render.js';
 
 const MAX_MISSILES = 14;
+const BOOST_T = 0.22;   // s
 const SEEK_COS = Math.cos(30 * Math.PI / 180);   // seekers only see 30 deg either side of straight ahead
 // Roof launcher (body-mesh units): a hatch in the roof opens, a twin-tube launcher rises out of it
 export const HATCH = { zc: 0.45, hw: 0.31, len: 0.72, y: 1.1 };
@@ -19,18 +20,19 @@ export function bodyMatrix() {
   const W = M.multiply(M.multiply(trs(car.pos, car.q, [1, 1, 1]), trs([0, -COM_Y, 0], Q_ID, [1, 1, 1])), ROOT);
   return M.multiply(M.multiply(W, SQUASH), trs(bn.t, bn.r, bn.s));
 }
+export const TUBE_TILT = 0.35;   // the tubes point forward and this much up (rad)
 export function launcherY(e) { return HATCH.y - 0.1 + 0.2 * e; }
 export function fireMissile() {
   if (state.missiles.length >= MAX_MISSILES) return;
-  const up = qRot(car.q, [0, 1, 0]);
-  const f = car.camDir;
-  const right = [f[2], 0, -f[0]];
+  const f = car.heading;
   const side = (state.launcher = -state.launcher);
-  const tp = M.transform(bodyMatrix(), side * 0.12, launcherY(1) + 0.12, HATCH.zc - 0.32, 1);   // mouth of a tube
-  const pos = [tp[0], tp[1], tp[2]];
+  // mouth of a tube, and the way it points in the world (whatever the car's attitude)
+  const BM = bodyMatrix(), ty = Math.sin(TUBE_TILT), tz0 = -Math.cos(TUBE_TILT);
+  const at = (k) => { const q = M.transform(BM, side * 0.12, launcherY(1) + 0.07 + ty * k, HATCH.zc - 0.05 + tz0 * k, 1); return [q[0], q[1], q[2]]; };
+  const pos = at(0.3), axis = norm(sub(at(1), at(0)));
   // Impact point: in front of the car's nose, 24-34 m ahead, leading for the car's own speed
-  let fw = qRot(car.q, [0, 0, 1]);
-  fw = [fw[0], 0, fw[2]];
+  // (ahead of the tubes, that is: mid-stunt they may point backwards)
+  let fw = [axis[0], 0, axis[2]];
   if (len(fw) < 0.3) fw = [f[0], 0, f[2]];
   fw = norm(fw);
   const rt = [fw[2], 0, -fw[0]];
@@ -51,16 +53,17 @@ export function fireMissile() {
     const score = d * (1.6 - ahead * 0.6) + (taken ? 60 : 0);
     if (score < best) { best = score; pet = p; }
   }
-  const vel = add(add(add(car.vel, scale(up, 7.5)), scale(f, 7)), scale(right, side * 1.0));
+  // It leaves along the tube as seen from the car, always moving nose first even when the car flies backwards
+  const vel = add(car.vel, scale(axis, 18 + Math.max(0, -dot(car.vel, axis))));
   const target = pet ? pet.pos.slice() : [tx, api.heightAt(tx, tz), tz];
   // one jump at a time: extra missiles fired meanwhile land off to the sides, clear of the run-up
   const busy = state.jump || state.missiles.some((m) => m.jump);
-  const jump = !pet && !busy && state.mode === 'playing' && !car.dead ? pickJump() : null;
+  const jump = !pet && !busy && dot(fw, travelDir()) > 0.6 && state.mode === 'playing' && !car.dead ? pickJump() : null;
   if (!pet && busy) {
     const off = side * rand(17, 24);
     target[0] += rt[0] * off; target[2] += rt[2] * off; target[1] = api.heightAt(target[0], target[2]);
   }
-  state.missiles.push({ pos, core: pos.slice(), vel, dir: norm(vel), t: 0, target, pet, jump,
+  state.missiles.push({ pos, core: pos.slice(), vel, dir: axis, axis, t: 0, target, pet, jump,
     seed: Math.random() * 6.283, spin: side, motor: false });
   whoosh();
 }
@@ -143,7 +146,8 @@ export function updateMissiles(dt) {
   for (let i = state.missiles.length - 1; i >= 0; i--) {
     const m = state.missiles[i];
     m.t += dt;
-    m.motor = m.t > 0.2;
+    m.motor = m.t > 0.04;
+    const boost = m.t < BOOST_T;                        // straight out of the tube, before the guidance takes over
     const sp = len(m.vel);
     let dir = sp > 0.01 ? scale(m.vel, 1 / sp) : [0, 1, 0];
     if (m.pet) {
@@ -157,30 +161,38 @@ export function updateMissiles(dt) {
     if (m.jump) aimJump(m);
     const to = sub(m.target, m.core);
     const dist = len(to);
-    if (m.motor) {
+    if (boost) {
+      // the car's sideways speed dies out fast (fins), so the smoke is drawn in line with the tube too
+      const al = dot(m.vel, m.axis);
+      m.vel = add(scale(m.axis, al + 55 * dt), scale(sub(m.vel, scale(m.axis, al)), Math.exp(-14 * dt)));
+    }
+    else if (m.motor) {
       // Guidance of the path's center: loft above the target while far, then dive
       const loft = Math.min(18, dist * 0.3) * (dist > 14 ? 1 : 0);
       const want = norm(add(to, [0, loft, 0]));
-      const turn = Math.min(1, (m.t < 0.6 ? 2.2 : m.pet ? 5.5 : m.jump ? 6 : 4.2) * dt);
+      const turn = Math.min(1, (m.t < 0.55 ? 3 : m.pet ? 5.5 : m.jump ? 6 : 4.2) * dt);
       dir = norm(add(dir, scale(sub(want, dir), turn)));
       // a jump missile has to get well ahead of the car, however fast it's going
       const top = m.jump ? 48 + Math.max(0, dot(car.vel, travelDir())) : 48;
       m.vel = scale(dir, Math.min(top, sp + (m.jump ? 70 : 40) * dt));
     }
-    m.vel[1] -= 9.81 * dt * (m.motor ? 0.25 : 1);
+    if (!boost) m.vel[1] -= 9.81 * dt * 0.25;
     m.core = add(m.core, scale(m.vel, dt));
+    // fired with the nose down: skims the ground instead of blowing up next to the car
+    if (m.t < 0.45) m.core[1] = Math.max(m.core[1], api.heightAt(m.core[0], m.core[2]) + 0.5);
 
     // Corkscrew around the guided path: opens after ignition, tightens on the way in
     let u = cross(dir, [0, 1, 0]);
     if (len(u) < 1e-3) u = [1, 0, 0];
     u = norm(u);
     const v = cross(u, dir);
-    const R = m.motor ? 1.4 * Math.min(1, (m.t - 0.2) / 0.45) * Math.min(1, dist / 16) : 0;
+    const R = !boost ? 1.4 * Math.min(1, (m.t - BOOST_T) / 0.45) * Math.min(1, dist / 16) : 0;
     const phi = m.seed + m.spin * m.t * 9.0;
     const prev = m.pos;
     m.pos = add(m.core, add(scale(u, Math.cos(phi) * R), scale(v, Math.sin(phi) * R)));
     const step = sub(m.pos, prev);
-    if (len(step) > 1e-4) m.dir = norm(step);
+    // the body stays in line with the tube at first, then swings round to its flight path
+    if (len(step) > 1e-4) m.dir = norm(add(scale(m.axis, clamp(1 - (m.t - BOOST_T) / 0.2, 0, 1)), scale(norm(step), clamp((m.t - BOOST_T) / 0.2, 0, 1) + 1e-3)));
 
     // Exhaust: a volumetric plume strung along the path actually flown, whatever the speed or frame rate
     if (m.motor && dt > 0) {

@@ -6,7 +6,7 @@ import { car, state, wheels } from './state.js';
 import {
   HEAL_T, REP_DENT, REP_MARKS, REP_UP, clearDents, dents, dentsDirty, lastDmg, setDentsDirty, setLastDmg,
 } from './damage.js';
-import { HATCH, bodyMatrix, launcherY } from './missiles.js';
+import { HATCH, bodyMatrix, launcherY, TUBE_TILT } from './missiles.js';
 import { loose, setLastUnderbody } from './wreck.js';
 import { EXH_X, EXH_Y, EXH_Z, drawTrails, speedFx } from './boost.js';
 import { drawWeeds } from './weeds.js';
@@ -110,7 +110,7 @@ export function instances() {
       P('box', [0, y + 0.004, zc], Q_ID, [hw * 2 - 0.02, 0.006, hl - 0.02], [0.006, 0.006, 0.007, 0.05]);   // dark opening
       const ly = launcherY(e);
       P('box', [0, ly - 0.03, zc], Q_ID, [0.42, 0.1, 0.5], gun);                                             // launcher base
-      const tilt = qMul(qAxis([1, 0, 0], 0.35), qAxis([0, 1, 0], Math.PI / 2));
+      const tilt = qMul(qAxis([1, 0, 0], TUBE_TILT), qAxis([0, 1, 0], Math.PI / 2));
       for (const sx of [-0.12, 0.12]) {
         P('cyl', [sx, ly + 0.07, zc - 0.05], tilt, [0.56, 0.085, 0.085], gun);                               // tubes
         P('cyl', [sx, ly + 0.07 + 0.096, zc - 0.31], tilt, [0.02, 0.06, 0.06], dk);                           // dark muzzle
