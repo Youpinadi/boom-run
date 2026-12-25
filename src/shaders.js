@@ -2363,7 +2363,7 @@ fn pebbles(xz: vec2f, cellSize: f32) -> f32 {
 const GRASS_N = 1536u;         // grid cells per side (~70 m radius; thinned with distance)
 const GRASS_SP = 0.092;        // cell size (m): ~2x the blades per square metre
 const GRASS_MAX = 240000u;
-struct Blade { a: vec4f, b: vec4f, c: vec4f };   // a: root.xyz, height; b: facing angle, lushness, sun, width; c: burn, flatten, rnd, 0
+struct Blade { a: vec4f, b: vec4f, c: vec4f };   // a: root.xyz, height; b: facing angle, lushness, sun, width; c: burn, flatten, rnd, clump hash
 `;
   const grassBuild = COMMON + LIGHTING + HEIGHT + CLOUDS + TRACK + GRASS + SMOKE_SHADOW + PADS + /* wgsl */ `
 @group(0) @binding(0) var<uniform> G: Globals;
@@ -2372,6 +2372,24 @@ struct Blade { a: vec4f, b: vec4f, c: vec4f };   // a: root.xyz, height; b: faci
 @group(0) @binding(9) var<storage, read> T: array<f32>;
 @group(0) @binding(11) var<storage, read_write> blades: array<Blade>;
 @group(0) @binding(12) var<storage, read_write> args: array<atomic<u32>, 4>;
+// Tufts: every blade belongs to the nearest of a set of jittered points (Voronoi), and shares part of its
+// direction, height and tint with the rest of its tuft. Returns the tuft's centre and hash
+const TUFT = 0.5;
+fn tuftOf(xz: vec2f) -> vec3f {
+  let g = floor(xz / TUFT);
+  var best = vec3f(xz, 0.0);
+  var bd = 1e9;
+  for (var j = -1; j <= 1; j++) {
+    for (var i = -1; i <= 1; i++) {
+      let c = vec2i(g) + vec2i(i, j);
+      let h = hashI(c + vec2i(311, 77));
+      let q = (vec2f(c) + vec2f(h, hashI(c + vec2i(29, 503)))) * TUFT;
+      let d = dot(q - xz, q - xz);
+      if (d < bd) { bd = d; best = vec3f(q, fract(h * 7.31)); }
+    }
+  }
+  return best;
+}
 @compute @workgroup_size(16, 16)
 fn main(@builtin(global_invocation_id) id: vec3u) {
   if (id.x >= GRASS_N || id.y >= GRASS_N) { return; }
@@ -2380,12 +2398,14 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   let r1 = hashI(ci + vec2i(7, 3));
   let r2 = hashI(ci + vec2i(19, 41));
   let r3 = hashI(ci + vec2i(91, 13));
-  let xz = (cell + vec2f(r1, r2)) * GRASS_SP;
-  let dc = length(xz - G.camPos.xz);
+  let xz0 = (cell + vec2f(r1, r2)) * GRASS_SP;
+  let dc = length(xz0 - G.camPos.xz);
   // level of detail: full density close by, then fewer (and wider) blades out to the edge
   let keep = mix(1.0, 0.4, smoothstep(12.0, 36.0, dc)) * mix(1.0, 0.35, smoothstep(36.0, 68.0, dc));
   let R = GRASS_SP * f32(GRASS_N) * 0.5;
   if (r3 > keep || dc > R) { return; }
+  let tuft = tuftOf(xz0);
+  let xz = mix(xz0, tuft.xy, 0.3 * (1.0 - smoothstep(20.0, 40.0, dc)));   // drawn together at the foot
   let y = heightAt(xz);
   let clip = G.viewProj * vec4f(xz.x, y + 0.6, xz.y, 1.0);
   if (clip.w < 0.05) { return; }
@@ -2432,19 +2452,28 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   let tallN = smoothstep(0.35, 0.7, gnoise(xz * 0.035 + vec2f(17.0, 61.0)) * 0.75 + gnoise(xz * 0.11 + vec2f(3.0, 9.0)) * 0.25);
   let stalk = select(1.0, 1.35, r5 > 0.94);
   var hgt = (0.18 + 0.34 * r5 * r5) * mix(0.6, 1.2, gc.y) * (0.5 + 0.5 * smoothstep(0.0, 0.5, gc.x)) * (0.7 + 0.6 * clump)
-          * mix(0.75, 1.45, tallN) * stalk;
+          * mix(0.75, 1.45, tallN) * stalk * mix(0.65, 1.3, tuft.z);
   let width = 0.042 / sqrt(keep) * (0.8 + 0.4 * r1);
   hgt = mix(hgt, max(hgt, 0.45 + 0.5 * r5) + max(wd, 0.0), reed);   // reeds poke well above the water
   hgt *= 1.0 - smoothstep(R - 14.0, R - 1.0, dc);   // grow in smoothly at the edge instead of popping
   let idx = atomicAdd(&args[1], 1u);
   if (idx >= GRASS_MAX) { return; }
-  blades[idx] = Blade(vec4f(p, hgt), vec4f(r2 * 6.2831853, gc.y, cloudShadow(p) * skyCloudShadow(p), width), vec4f(burn, flat, r4, 0.0));
+  blades[idx] = Blade(vec4f(p, hgt), vec4f(fract(tuft.z * 3.7 + (r2 - 0.5) * 0.75 + 1.0) * 6.2831853, gc.y, cloudShadow(p) * skyCloudShadow(p), width), vec4f(burn, flat, r1, tuft.z));
 }
 `;
   const grassDraw = COMMON + LIGHTING + GRASS + /* wgsl */ `
 @group(0) @binding(0) var<uniform> G: Globals;
 @group(0) @binding(11) var<storage, read> blades: array<Blade>;
-struct VO { @builtin(position) pos: vec4f, @location(0) col: vec3f };
+struct VO {
+  @builtin(position) pos: vec4f,
+  @location(0) world: vec3f,
+  @location(1) uv: vec3f,                       // -1..1 across, 0..1 along, seed head
+  @location(2) n: vec3f,
+  @location(3) across: vec3f,
+  @location(4) base: vec3f,
+  @location(5) fire: vec3f,
+  @location(6) @interpolate(flat) k: vec4f,     // sun, height, random, dryness
+};
 fn whash(p: vec2f) -> f32 { return fract(sin(dot(p, vec2f(127.1, 311.7))) * 43758.5453); }
 fn wnoise(p: vec2f) -> f32 {   // smooth value noise for the wind gust field
   let i = floor(p); let f = fract(p); let u = f * f * (3.0 - 2.0 * f);
@@ -2456,14 +2485,31 @@ fn wnoise(p: vec2f) -> f32 {   // smooth value noise for the wind gust field
   let bl = blades[ii];
   let root = bl.a.xyz;
   let hgt = bl.a.w;
-  let t = select(f32(vi / 2u) / 3.0, 1.0, vi >= 6u);
-  let side = select(f32(vi % 2u) * 2.0 - 1.0, 0.0, vi >= 6u);
-  let ang = bl.b.x;
+  // Three blades per root, joined into one strip by zero-area triangles. Far away only the first is
+  // drawn, wide enough to stand for all three
+  let bi = vi / 9u;
+  let v = u32(clamp(i32(vi % 9u) - 1, 0, 6));
+  let far = smoothstep(11.0, 22.0, length(root - G.camPos));
+  if (bi > 0u && far >= 1.0) {
+    var o: VO;
+    o.pos = vec4f(0.0, 0.0, -1.0, 1.0);
+    return o;
+  }
+  let rnd = fract(bl.c.z * 13.7 + f32(bi) * 0.377);
+  let rnd2 = fract(bl.c.z * 57.1 + f32(bi) * 0.619);
+  // what grows here: mostly leaves, some thin stalks carrying a seed head, some dead straw
+  let dry = saturate(1.05 - bl.b.y + (bl.c.w - 0.5) * 0.7);
+  let stalk = rnd2 > 0.93 - 0.05 * dry && hgt > 0.2;
+  let t0 = select(f32(v / 2u) / 3.0, 1.0, v >= 6u);
+  let t = select(t0, array<f32, 4>(0.0, 0.76, 0.87, 1.0)[min(v / 2u, 3u)], stalk);
+  let side = select(f32(v % 2u) * 2.0 - 1.0, 0.0, v >= 6u);
+  let ang = bl.b.x + (rnd - 0.5) * 2.2 + f32(bi) * 2.1;
   let facing = vec2f(cos(ang), sin(ang));
   let across = vec3f(-facing.y, 0.0, facing.x);
 
   // Bend: natural lean, wind gusts, blast waves, the car, tire prints
-  var lean = vec2f(cos(ang * 1.7 + 1.3), sin(ang * 1.7 + 1.3)) * 0.22;
+  // (blades arch the way they face, the outer ones of a tuft more than the others)
+  var lean = facing * select(0.2 + 0.75 * rnd * rnd, 0.12, stalk);
   // Wind: gust patches roll across the field downwind (you can watch them travel), a slower overall
   // swell, and a small per-blade flutter
   let wdir = normalize(G.wind.xz + vec2f(0.6, 0.35));
@@ -2526,36 +2572,105 @@ fn wnoise(p: vec2f) -> f32 {   // smooth value noise for the wind gust field
   let ll = length(lean);
   let lmax = 1.5 + max(fl * 1.2, press * 0.8);
   if (ll > lmax) { lean *= lmax / ll; }
-  let bend = min(dot(lean, lean), 1.2);
-  let off = lean * t * mix(t, 0.55, fl) * hgt;
-  let up = hgt * t * (1.0 - 0.4 * bend * t) * (1.0 - 0.82 * fl) * (1.0 - 0.55 * press);
-  let w = bl.b.w * (1.0 - t * 0.85) * select(1.0, 0.0, vi >= 6u);
-  let pos = root + vec3f(off.x, up, off.y) + across * side * w * 0.5;
+  // The blade is a quadratic Bezier curve: straight up from the root, then over towards the lean. Scaled so
+  // that it keeps its length however far it bends (after Jahrmann & Wimmer 2017)
+  let H = hgt * select(0.72 + 0.5 * rnd2, 1.35, stalk);
+  let ll2 = length(lean);
+  let dirL = select(facing, lean / max(ll2, 1e-4), ll2 > 1e-3);
+  // (a stalk is stiff: it sways less, and its few vertices would show a sharp bend)
+  let th = min(atan(ll2) * select(1.0, 0.45, stalk) + 0.45 * fl + 0.35 * press, 1.52);
+  var p2 = vec3f(dirL.x * sin(th), cos(th), dirL.y * sin(th));
+  var p1 = vec3f(0.0, 0.62 * cos(th * 0.75) + 0.02, 0.0) + vec3f(dirL.x, 0.0, dirL.y) * 0.5 * smoothstep(0.9, 1.5, th);
+  let lenB = (2.0 * length(p2) + length(p1) + length(p2 - p1)) / 3.0;
+  p1 *= H / lenB;
+  p2 *= H / lenB;
+  let spread = vec2f(cos(rnd * 40.0), sin(rnd * 40.0)) * (0.02 + 0.05 * rnd2) * (1.0 - far);
+  let foot = root + vec3f(spread.x, -0.015, spread.y);
+  let mid = foot + p1 * 2.0 * t * (1.0 - t) + p2 * t * t;
+  let tang = normalize(p1 * (1.0 - t) * 2.0 + (p2 - p1) * 2.0 * t + vec3f(0.0, 1e-4, 0.0));
 
-  // Shading (per vertex): dry -> lush green, lighter tips, root occlusion, sun translucency
-  var n = normalize(vec3f(facing.x, 0.55, facing.y));
-  let V = normalize(G.camPos - pos);
-  if (dot(n, V) < 0.0) { n = vec3f(-n.x, n.y, -n.z); }
-  var base = mix(vec3f(0.15, 0.135, 0.06), vec3f(0.055, 0.1, 0.028), bl.b.y) * (0.8 + 0.4 * bl.c.z);
-  base = mix(base, base * 1.5 + vec3f(0.02, 0.018, 0.0), t * t);
+  // Width: a leaf is widest below its middle; a stalk is a thread with a small spindle at the top
+  var w = bl.b.w * mix(0.34, 1.0, far) * (0.7 + 0.6 * rnd) * (1.0 - t * t * 0.8) * mix(0.75, 1.0, smoothstep(0.0, 0.3, t));
+  var seed = 0.0;
+  if (stalk) {
+    seed = smoothstep(0.7, 0.8, t);
+    w = select(0.0045, 0.017, v == 4u || v == 5u) * mix(1.0, 2.2, far);
+  }
+  let toCam = G.camPos - mid;
+  let dist = length(toCam);
+  let V = toCam / dist;
+  w = max(w, dist * 0.0011);                        // never thinner than about a pixel: no sparkling
+  // a blade seen edge-on is turned a little towards the eye, so the field doesn't thin out
+  let vr = normalize(cross(tang, V) + vec3f(1e-5, 0.0, 0.0));
+  let sg = select(-1.0, 1.0, dot(vr, across) >= 0.0);
+  let edge = 1.0 - abs(dot(normalize(cross(tang, across)), V));
+  let ac = normalize(mix(across, vr * sg, 0.6 * smoothstep(0.45, 1.0, edge)));
+  let pos = mid + ac * side * w * 0.5;
+
+  // Tint: lush green to straw by place, shifted per tuft and per blade; tips dry out first
+  var base = mix(vec3f(0.085, 0.145, 0.04), vec3f(0.135, 0.165, 0.058), bl.c.w);
+  let straw = mix(vec3f(0.275, 0.235, 0.145), vec3f(0.2, 0.165, 0.098), rnd2);
+  base = mix(base, straw, saturate(dry * 1.15 - 0.3 + 0.35 * (rnd - 0.5) + t * t * 0.45 * (0.3 + dry)));
+  base = mix(base, straw * 0.85, select(0.0, 1.0, fract(rnd * 9.7) > 0.9));      // dead ones
+  base = mix(base, vec3f(0.2, 0.145, 0.08), seed);
+  base *= 0.75 + 0.5 * fract(rnd * 5.3);
+  base = mix(base * vec3f(0.85, 0.72, 0.6), base, smoothstep(0.0, 0.35, t));      // browner at the foot
   base = mix(base, vec3f(0.025, 0.02, 0.015), bl.c.x);
   base = mix(base, base * vec3f(1.2, 1.1, 0.75), fl * 0.6);   // crushed blades: paler, bruised
-  base *= 1.0 + (0.28 * gust + 0.6 * press) * t * (1.0 - fl);                   // wind sheen: bowed blades show their pale side
-  let Ls = sunDir();
-  let sun = bl.b.z;
-  let ao = mix(0.35, 1.0, t);
-  let diff = G.sky1.xyz * (0.3 + 0.7 * saturate(dot(n, Ls))) * sun * ao + G.sky2.xyz * (0.5 + 0.5 * ao);
-  let trans = G.sky1.xyz * pow(saturate(dot(-V, Ls)), 4.0) * 0.7 * t * sun * vec3f(0.8, 1.0, 0.35);
-  var c = base * (diff + explosionLight(pos, n, 0.6)) + base * trans;
-  let dist = length(pos - G.camPos);
-  let fog = 1.0 - exp(-dist * 0.0007 * (1.0 + 0.3 * exp(-max(pos.y, 0.0) * 0.02)));
-  c = mix(c, G.sky3.xyz * 0.92, fog);
+  base *= 1.0 + (0.25 * gust + 0.6 * press) * t * (1.0 - fl);                   // wind sheen: bowed blades show their pale side
+
+  let nf = normalize(cross(ac, tang));
   var o: VO;
   o.pos = G.viewProj * vec4f(pos, 1.0);
-  o.col = c;
+  o.world = pos;
+  o.uv = vec3f(side, t, seed);
+  o.n = nf;
+  o.across = ac;
+  o.base = base;
+  o.fire = explosionLight(pos, normalize(vec3f(nf.x, abs(nf.y) + 0.4, nf.z)), 0.6);
+  o.k = vec4f(bl.b.z, H, rnd, dry);
   return o;
 }
-@fragment fn fs(in: VO) -> @location(0) vec4f { return vec4f(in.col, 1.0); }
+@fragment fn fs(in: VO, @builtin(front_facing) ff: bool) -> @location(0) vec4f {
+  let toCam = G.camPos - in.world;
+  let dist = length(toCam);
+  let V = toCam / dist;
+  let L = sunDir();
+  let u = in.uv.x;
+  let t = in.uv.y;
+  let near = 1.0 - smoothstep(8.0, 22.0, dist);
+  // a slightly folded blade: the normal turns from one edge to the other
+  var n = normalize(in.n);
+  if (dot(n, V) < 0.0) { n = -n; }
+  n = normalize(n + normalize(in.across) * u * 0.55);
+  // from far the field is lit as a surface, not as thousands of separate blades
+  n = normalize(mix(n, vec3f(0.0, 1.0, 0.0), 0.25 + 0.4 * smoothstep(15.0, 50.0, dist)));
+
+  // midrib and fine veins running along the blade
+  var base = in.base;
+  let rib = 1.0 - smoothstep(0.05, 0.2, abs(u));
+  let vein = 0.5 + 0.5 * cos(u * 19.0);
+  base *= 1.0 + near * (1.0 - in.uv.z) * (0.28 * rib - 0.14 * vein);
+  base *= 1.0 - 0.35 * in.uv.z * near * step(0.5, fract(t * 90.0 + abs(u) * 1.5));   // grains of the seed head
+
+  // light: the lower the sun and the deeper in the grass, the more blades stand in its way
+  let depth = (1.0 - t) * in.k.y;
+  let shade = exp(-depth * 1.5 / max(L.y, 0.22));
+  let ao = mix(0.28, 1.0, smoothstep(0.0, 0.8, t));
+  let sun = G.sky1.xyz * in.k.x * shade;
+  let nl = dot(n, L);
+  // light coming through the blade from behind: yellower and more saturated than what it reflects
+  let through = saturate(-nl * 0.8 + 0.2) * (0.35 + 1.1 * pow(saturate(dot(-V, L)), 3.0));
+  let trans = base * vec3f(1.2, 1.25, 0.6) * through * (1.0 - 0.6 * in.uv.z);
+  let hv = normalize(L + V);
+  let fres = 0.04 + 0.96 * pow(1.0 - saturate(dot(hv, V)), 5.0);
+  let spec = pow(saturate(dot(n, hv)), 28.0) * (0.25 + fres) * 0.5 * (1.0 - 0.7 * in.k.w) * smoothstep(0.1, 0.6, t);
+  var c = sun * (base * (saturate(nl) * 0.85 + 0.2) + trans + vec3f(spec * 0.35))
+        + base * G.sky2.xyz * (0.6 + 0.4 * n.y) * ao * 1.1 + base * in.fire * (0.4 + 0.6 * ao);
+  let fog = 1.0 - exp(-dist * 0.0007 * (1.0 + 0.3 * exp(-max(in.world.y, 0.0) * 0.02)));
+  c = mix(c, G.sky3.xyz * 0.92, fog);
+  return vec4f(c, 1.0);
+}
 `;
 
   // ---------------------------------------------------------------------------

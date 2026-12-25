@@ -40,7 +40,7 @@ function aiPlace(x, z, yaw, speed) {
 }
 // Rival car on / off (settings menu). Off: parked far below the world, not simulated or drawn.
 export let rivalOn = true;
-function rivalActive() {
+export function rivalActive() {
   const want = !api.rival || api.rival();
   if (want !== rivalOn) {
     rivalOn = want;

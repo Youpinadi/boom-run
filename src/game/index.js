@@ -10,7 +10,7 @@ import { wreckCar } from './wreck.js';
 import { speedFx } from './boost.js';
 import { weeds } from './weeds.js';
 import { pads } from './pads.js';
-import { ai, aiCar, aiWheels } from './rival.js';
+import { ai, aiCar, aiWheels, rivalActive } from './rival.js';
 import { PET_MAX, petBlast, pets } from './animals.js';
 import { loopAt } from './loops.js';
 import { blastFocus, camera, cine, fluidHold, timeK, zoom } from './camera.js';
@@ -36,6 +36,8 @@ export function createGame() {
       const h = car.heading, hl = Math.hypot(h[0], h[2]) || 1;
       return { pos: car.pos, vel: car.vel, fwd: [h[0] / hl, h[2] / hl] };
     },
+    // cars that push the missiles' smoke around
+    plumeCars: () => (state.mode !== 'playing' ? [] : rivalActive() ? [car, aiCar] : [car]),
     zoom,
     instances,
     fillUniforms,
