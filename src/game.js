@@ -286,6 +286,9 @@ window.createGame = function createGame(api) {
     const steer = b(15) > 0.5 ? 1 : b(14) > 0.5 ? -1 : Math.sign(x) * Math.min(1, Math.pow(m, 1.5));
     if (steer || padWas.steer) touch.steer = steer;
     padWas.steer = steer !== 0;
+    // in flight only: stick (or d-pad) forward / back tips the nose
+    const y = gp ? gp.axes[1] : 0;
+    touch.pitch = b(12) > 0.5 ? 1 : b(13) > 0.5 ? -1 : Math.abs(y) > 0.25 ? -Math.sign(y) * Math.min(1, (Math.abs(y) - 0.25) / 0.65) : 0;
     const slow = edge('slow', b(4) > 0.5);
     if (slow > 0) { keys.enter = true; if (!inMenu) state.cineReq = state.t; }
     if (slow < 0) { keys.enter = false; state.cineRelease = true; }
@@ -1263,8 +1266,9 @@ window.createGame = function createGame(api) {
     }
 
     rampSpin(h, contacts, up, fwd);
+    airTrim(h, contacts, fwd);
     landingAssist(h, contacts, up, fwd);
-    // No air control (bar the landing assist): once airborne the car follows pure ballistics (gravity, drag, its own spin)
+    // Otherwise the car follows pure ballistics once airborne (gravity, drag, its own spin)
     car.angVel = scale(car.angVel, Math.exp(-(contacts ? 1.2 : 0.12) * h));
 
     car.pos = add(car.pos, scale(car.vel, h));
@@ -1452,6 +1456,32 @@ window.createGame = function createGame(api) {
     const e = 1 - Math.exp(-14 * h), wr = dot(car.angVel, fwd);
     const other = sub(car.angVel, scale(fwd, wr));
     car.angVel = add(scale(fwd, wr + (want - wr) * e), scale(other, a.t < 0.5 ? Math.exp(-6 * h) : 1));   // and no tumbling the other ways
+  }
+
+  // Trimming the car in flight, very gently, to line up the landing: up / down tips the nose down / up,
+  // left / right rolls it to that side. It is a slow turn that stops on release, not
+  // a spin that builds up. A key already held at takeoff does nothing until pressed again, so keeping your
+  // foot down over a jump doesn't dip the nose.
+  const TRIM = 0.42;   // rad/s (24 degrees per second)
+  function airTrim(h, contacts, fwd) {
+    const a = car.air;
+    if (!a || SIM_AI || contacts || car.dead || a.landing !== undefined || state.mode !== 'playing') return;
+    const want = { p: (down('arrowup', 'w', 'z') ? 1 : 0) - (down('arrowdown', 's') ? 1 : 0) || touch.pitch || 0,
+      s: (down('arrowright', 'd') ? 1 : 0) - (down('arrowleft', 'a', 'q') ? 1 : 0) || touch.steer };
+    if (!a.trim) a.trim = { held: { p: Math.sign(want.p), s: Math.sign(want.s) }, w: [0, 0] };
+    const { held, w } = a.trim;
+    for (const k of ['p', 's']) {
+      if (held[k] && Math.sign(want[k]) !== held[k]) held[k] = 0;
+      if (held[k]) want[k] = 0;
+    }
+    // (a twisted ramp's timed roll is left alone)
+    const goal = [want.p * TRIM, a.spin ? 0 : want.s * TRIM], e = 1 - Math.exp(-7 * h);
+    const axes = [qRot(car.q, [1, 0, 0]), fwd];
+    for (let i = 0; i < 2; i++) {
+      const d = (goal[i] - w[i]) * e;
+      w[i] += d;
+      if (d) car.angVel = add(car.angVel, scale(axes[i], d));
+    }
   }
 
   // Landing assist: when the car is about to touch down almost perfectly, its spin is nudged so that it does:

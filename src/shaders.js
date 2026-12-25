@@ -12,8 +12,9 @@
   // ---- Random sky for this visit: sun position, cloud cover, cloud field, wind, haze.
   const R = (a, b) => a + Math.random() * (b - a);
   const f = (v) => v.toFixed(4);
-  const sunAz = R(0, Math.PI * 2), sunEl = R(0.32, 0.78);      // radians above the horizon
-  const warm = 1 - (sunEl - 0.32) / 0.46;                       // lower sun = warmer light
+  // the road heads along +z: the sun stays to the side or a little behind, never in the driver's eyes
+  const sunAz = Math.PI / 2 + (Math.random() < 0.5 ? -1 : 1) * R(1.2, 2.3), sunEl = R(0.2, 0.34);      // radians above the horizon: late afternoon
+  const warm = 1 - (sunEl - 0.2) / 0.14;                       // lower sun = warmer light
   const cover = Math.random() < 0.2 ? R(0.4, 0.46) : Math.random() < 0.25 ? R(0.18, 0.28) : R(0.28, 0.4);  // fair / overcast-ish / normal (never cloudless)
   const haze = R(0, 0.45);
   const windA = R(0, Math.PI * 2), windS = R(2, 9);
@@ -36,9 +37,9 @@
     rot: R(0, Math.PI * 2), name: ST.name };
   const SKY = {
     sun: [Math.cos(sunAz) * Math.cos(sunEl), Math.sin(sunEl), Math.sin(sunAz) * Math.cos(sunEl)],
-    sunCol: [3.1 + warm * 0.25, 2.8 - warm * 0.25, 2.35 - warm * 0.6],
-    horizon: [0.6 + haze * 0.08 + warm * 0.05, 0.66 + haze * 0.06, 0.74 + haze * 0.02 - warm * 0.05],
-    zenith: [0.16 + haze * 0.1, 0.3 + haze * 0.08, 0.58 - haze * 0.05],
+    sunCol: [2.5 - warm * 0.1, 1.85 - warm * 0.25, 1.2 - warm * 0.3],
+    horizon: [0.64 + haze * 0.08 + warm * 0.05, 0.53 + haze * 0.06, 0.45 + haze * 0.02 - warm * 0.05],
+    zenith: [0.15 + haze * 0.08, 0.24 + haze * 0.06, 0.44 - haze * 0.04],
     cover: Math.min(0.47, Math.max(0.14, QS.has('cover') ? +QS.get('cover') : cover + ST.coverAdj)), seed: [R(-5, 5), R(-5, 5)], wind: [Math.cos(windA) * windS, Math.sin(windA) * windS],
     base: R(ST.base[0], ST.base[1]), thick: R(ST.thick[0], ST.thick[1]), style: CS,
   };

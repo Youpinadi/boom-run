@@ -34,6 +34,9 @@ It needs a browser with WebGPU: Chrome or Edge 113+, or Safari 26+. No dependenc
 | `Ctrl+I` | Rival car on/off |
 | Scroll | Camera distance |
 
+In the air, the arrows (or the stick) turn the car very slightly, to line up the landing: up / down tips the nose,
+left / right rolls it to that side.
+
 **Controller** (standard layout, Xbox names):
 
 | Button | Action |
