@@ -1031,7 +1031,7 @@
   const GRASS_N = MOBILE ? 256 : 1536, GRASS_MAX = MOBILE ? 50000 : 240000;
   const bladeBuf = device.createBuffer({ size: GRASS_MAX * 48, usage: GPUBufferUsage.STORAGE });
   const grassArgs = device.createBuffer({ size: 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST });
-  const grassArgsInit = new Uint32Array([7, 0, 0, 0]);
+  const grassArgsInit = new Uint32Array([27, 0, 0, 0]);   // three blades of 7 vertices, joined
   const grassPipe = (code) => device.createComputePipeline({ layout: 'auto', compute: { module: mod(code, 'grassBuild'), entryPoint: 'main' } });
   const grassFull = { n: GRASS_N, pipe: grassPipe(S.grassBuild) };
   // Low / Medium: fewer cells to scatter and about half the blades, each a bit wider so the field stays full
@@ -1171,9 +1171,36 @@
     while (puffs.length && puffs[0].t > PUFF_LIFE) puffs.shift();
     for (let i = 0; i < 6; i++) { const p = puffs[i]; uniforms.set(p ? [p.x, p.z, p.t, p.k * Math.min(1, (PUFF_LIFE - p.t) * 2)] : [0, 0, 0, 0], 364 + i * 4); }
   }
+  // A car driving through a plume: the body parts the smoke, drags some of it along, and the wake behind
+  // sucks it in and rolls it up in two opposite vortices, one on each side
+  function carThroughSmoke(n, c, dt) {
+    const sp = Math.hypot(c.vel[0], c.vel[1], c.vel[2]);
+    if (sp < 2) return;
+    const X = n.x - c.pos[0], Y = n.y - c.pos[1], Z = n.z - c.pos[2], wake = 3 + sp * 0.2;
+    if (X * X + Y * Y + Z * Z > (wake + 6) ** 2) return;
+    const dx = c.vel[0] / sp, dy = c.vel[1] / sp, dz = c.vel[2] / sp;
+    const along = X * dx + Y * dy + Z * dz;                   // + ahead of the car, - behind it
+    if (along > 3.2 || along < -2.2 - wake) return;
+    let px = X - dx * along, py = Y - dy * along, pz = Z - dz * along;
+    const pd = Math.hypot(px, py, pz) || 1e-3, reach = 1.7 + n.r * 0.8;
+    if (pd > reach * 1.5) return;
+    px /= pd; py /= pd; pz /= pd;
+    // fresh smoke from its own launcher is left alone for a moment, or every shot would be blown apart
+    const k = Math.min(1, sp / 14) * Math.min(1, Math.max(0, (n.age - 0.08) / 0.15)) * (1 - Math.max(0, pd / reach - 0.5));
+    if (k <= 0) return;
+    const body = along > -2.2, f = body ? 1 : 1 + (along + 2.2) / wake, g = 1 - Math.exp(-(body ? 14 : 7) * k * f * dt);
+    const carry = (body ? 0.4 : 0.55) * sp, out = body ? 0.3 * sp * Math.max(0, 1 - pd / reach) : -0.06 * sp;
+    // roll: up in the middle, down on the outside
+    const side = px * dz - pz * dx, roll = body ? 0 : 0.16 * sp * (side < 0 ? 1 : -1) * f;
+    const rx = (dy * pz - dz * py) * roll, ry = (dz * px - dx * pz) * roll, rz = (dx * py - dy * px) * roll;
+    n.vx += (dx * carry + px * out + rx - n.vx) * g;
+    n.vy += (dy * carry + py * out + ry + (body ? 0.08 * sp : 0.16 * sp * f * Math.max(0, 1 - pd / 1.3)) - n.vy) * g;
+    n.vz += (dz * carry + pz * out + rz - n.vz) * g;
+    n.tear = Math.min(1, (n.tear || 0) + k * f * sp * 0.16 * dt);
+  }
   function stepPlumes(dt) {
     const wx = settings.wind, wz = settings.wind * 0.3, T = simTime * 0.5;
-    const list = [];
+    const list = [], cars = dt > 0 && plumes.length && game && game.plumeCars ? game.plumeCars() : [];
     for (let i = plumes.length - 1; i >= 0; i--) {
       const pl = plumes[i], N = pl.nodes;
       if (dt > 0) {
@@ -1196,6 +1223,7 @@
             const push = Math.exp(-q * q) * 90 * s.k * s.size * 20 / (20 + s.R) * dt;
             n.vx += ex / r * push; n.vz += ez / r * push;
           }
+          for (const c of cars) carThroughSmoke(n, c, dt);
           n.vx = wx + (n.vx - wx) * drag; n.vz = wz + (n.vz - wz) * drag; n.vy = n.vy * drag + n.lift * Math.exp(-n.age) * dt;
           n.x += n.vx * dt; n.y += n.vy * dt; n.z += n.vz * dt;
         }
@@ -1210,6 +1238,7 @@
         // bursts open behind the nozzle, then widens slowly; the same smoke in a wider tube is thinner
         n.r = 0.16 + n.k * (0.85 * (1 - Math.exp(-5 * n.age)) + 0.24 * n.age);
         n.d = 26 * Math.pow(0.16 / n.r, 0.75) * Math.pow(Math.max(0, 1 - n.age / PLUME_LIFE), 1.2);
+        if (n.tear) { n.r += 0.9 * n.tear; n.d *= 1 - 0.8 * n.tear; }      // torn open by a car: wider and much thinner
         if (k > 0) list.push([P[k - 1], n, (n.x - camPos[0]) ** 2 + (n.y - camPos[1]) ** 2 + (n.z - camPos[2]) ** 2]);
       }
     }
