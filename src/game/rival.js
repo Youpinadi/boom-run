@@ -1,4 +1,5 @@
 // The rival car and its driver.
+import { rockAhead } from './rocks.js';
 import { api } from './api.js';
 import { CAR_SCALE, COM_Y, STATIC } from './config.js';
 import { Q_ID, add, clamp, cross, dot, len, qAxis, qMul, qRot, rand, scale, sub, trs } from './math.js';
@@ -185,6 +186,8 @@ function aiTrickStep(h) {
 export function updateAI(dt) {
   if (!rivalActive() || dt <= 0) return;
   const dPlayer = aiDrive(dt);
+  const round = rockAhead(aiCar);
+  if (round && aiCar.contacts) AIN.steer = round;       // steers round the big rocks
   const n = Math.ceil(dt / (1 / 120));
   for (let i = 0; i < n; i++) {
     withAI(() => physicsStep(dt / n));

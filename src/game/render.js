@@ -6,7 +6,7 @@ import { car, state, wheels } from './state.js';
 import {
   HEAL_T, REP_DENT, REP_MARKS, REP_UP, clearDents, dents, dentsDirty, lastDmg, setDentsDirty, setLastDmg,
 } from './damage.js';
-import { HATCH, bodyMatrix, launcherY, TUBE_TILT } from './missiles.js';
+import { HATCH, TUBES, bodyMatrix, podMatrix, tubeAge } from './missiles.js';
 import { loose, setLastUnderbody } from './wreck.js';
 import { EXH_X, EXH_Y, EXH_Z, drawTrails, speedFx } from './boost.js';
 import { drawWeeds } from './weeds.js';
@@ -37,6 +37,67 @@ export function drawWheel(draws, m) {
   draws.push({ key: 'wrim', m, color: rim.color, emit: [0, 0, 0, 3] });
 }
 export const SQUASH = trs([0, 0.3 * (1 - BODY_SY) + BODY_UP, 0], Q_ID, [1, BODY_SY, 1]);   // lower body, raised clear of the wheels
+const ALONG = qAxis([0, 1, 0], Math.PI / 2);                 // turned parts: their +X to -Z
+const UPRIGHT = qAxis([0, 0, 1], Math.PI / 2);
+const ROCKET = { body: [0.5, 0.5, 0.47, 0.9], nose: [0.5, 0.075, 0.03, 1.1], band: [0.05, 0.05, 0.055, 0.6] };
+// Missile launcher: an armored pod of three tubes in a row, open at the front, carried by a yoke on a turntable
+function drawPod(draws, BM, e, dk, gun) {
+  const off = [0, 0, 0, 0], dead = car.dead;
+  const C = (c) => (dead ? [0.03, 0.03, 0.03, 0.1] : c);
+  const shell = C([0.075, 0.08, 0.075, 0.75]), steel = C([0.24, 0.24, 0.25, 1.3]), trim = C([0.42, 0.24, 0.02, 0.9]);
+  const PM = podMatrix(BM, e);
+  const put = (T, key, c, q, sc, color, emit = off) => draws.push({ key, m: M.multiply(T, trs(c, q, sc)), color, emit });
+  const B = (...a) => put(BM, ...a), P = (...a) => put(PM, ...a);
+  const BM_INV = M.invert(BM);
+  const pt = (x, y, z) => { const c = M.transform(PM, x, y, z, 1), o = M.transform(BM_INV, c[0], c[1], c[2], 1); return [o[0], o[1], o[2]]; };   // pod to body space
+  const rod = (a, b, d, color) => {                          // from a to b (body space)
+    const v = sub(b, a), l = len(v), u = scale(v, 1 / l), ax = cross([1, 0, 0], u), s = len(ax);
+    B('cyl', scale(add(a, b), 0.5), s < 1e-5 ? Q_ID : qAxis(scale(ax, 1 / s), Math.atan2(s, u[0])), [l, d, d], color);
+  };
+  // turntable and yoke
+  const { zc, y } = HATCH, by = y - 0.3 + 0.27 * e, piv = pt(0, 0, 0.06);
+  B('cyl', [0, by, zc], UPRIGHT, [0.05, 0.46, 0.46], gun);
+  B('cyl', [0, by + 0.032, zc], UPRIGHT, [0.02, 0.38, 0.38], C([0.1, 0.1, 0.105, 0.9]));
+  for (const s of [-1, 1]) {
+    const h = piv[1] - by;
+    B('box', [s * 0.232, by + h / 2, piv[2]], Q_ID, [0.026, h + 0.05, 0.13], gun);
+    B('box', [s * 0.21, by + 0.045, zc], Q_ID, [0.07, 0.05, 0.3], gun);                       // foot
+    B('cyl', [s * 0.248, piv[1], piv[2]], Q_ID, [0.02, 0.085, 0.085], steel);                 // pivot cap
+    B('cyl', [s * 0.26, piv[1], piv[2]], Q_ID, [0.012, 0.035, 0.035], dk);
+    // lifting ram: sleeve, then its polished rod
+    const a = [s * 0.13, by + 0.04, zc - 0.17], b = pt(s * 0.13, -0.08, -0.14), mid = add(a, scale(sub(b, a), 0.55));
+    rod(a, mid, 0.04, gun);
+    rod(a, b, 0.022, steel);
+  }
+  // armored shell: four thick panels around the tubes, a back plate, ribs and bolts
+  for (const s of [-1, 1]) {
+    P('box', [s * 0.197, 0, 0], Q_ID, [0.02, 0.168, 0.46], shell);
+    P('box', [0, s * 0.076, 0], Q_ID, [0.414, 0.018, 0.46], shell);
+    for (const z of [-0.2, 0.03, 0.2]) P('box', [s * 0.21, 0, z], Q_ID, [0.012, 0.14, 0.022], gun);
+    P('box', [s * 0.209, 0.05, -0.085], Q_ID, [0.006, 0.012, 0.19], trim);
+    for (const z of [-0.2, 0.2]) for (const x of [-0.17, 0.17]) P('cyl', [x, s * 0.087, z], UPRIGHT, [0.008, 0.02, 0.02], steel);
+  }
+  for (const x of [-0.1, 0, 0.1]) P('box', [x, 0.088, 0], Q_ID, [0.05, 0.007, 0.3], gun);      // raised cooling plates
+  P('box', [0, 0, 0.19], Q_ID, [0.38, 0.14, 0.014], dk);
+  // sight on the left shoulder: housing, hood, lens
+  P('box', [-0.15, 0.119, -0.1], Q_ID, [0.075, 0.07, 0.13], gun);
+  P('box', [-0.15, 0.158, -0.115], Q_ID, [0.083, 0.008, 0.16], shell);
+  P('cyl', [-0.15, 0.119, -0.168], ALONG, [0.012, 0.055, 0.055], steel);
+  P('cyl', [-0.15, 0.119, -0.174], ALONG, [0.006, 0.042, 0.042], C([0.02, 0.05, 0.08, 2]), dead ? off : [0.02, 0.18, 0.3, 0]);
+  TUBES.forEach(([x, ty], i) => {
+    const t = tubeAge[i];
+    P('ltube', [x, ty, 0], ALONG, [1, 1, 1], gun);
+    // the missile waiting inside
+    if (!dead) {
+      P('rbody', [x, ty, -0.005], ALONG, [1, 1, 1], ROCKET.body);
+      P('rnose', [x, ty, -0.005], ALONG, [1, 1, 1], ROCKET.nose);
+    }
+    // the bore glows for a moment after a shot
+    if (t < 0.5) { const g = Math.exp(-t * 9); P('cyl', [x, ty, -0.12], ALONG, [0.01, 0.088, 0.088], dk, [7 * g, 2.6 * g, 0.6 * g, 0]); }
+    // a green light per tube
+    if (!dead) P('box', [x, 0.076, -0.231], Q_ID, [0.02, 0.008, 0.004], dk, [0.2, 2.6, 0.5, 0]);
+  });
+}
 export function instances() {
   let shownHealth = state.health;
   if (car.healFrom) {
@@ -108,13 +169,7 @@ export function instances() {
     const { zc, hw, len: hl, y } = HATCH;
     if (e > 0.005) {
       P('box', [0, y + 0.004, zc], Q_ID, [hw * 2 - 0.02, 0.006, hl - 0.02], [0.006, 0.006, 0.007, 0.05]);   // dark opening
-      const ly = launcherY(e);
-      P('box', [0, ly - 0.03, zc], Q_ID, [0.42, 0.1, 0.5], gun);                                             // launcher base
-      const tilt = qMul(qAxis([1, 0, 0], TUBE_TILT), qAxis([0, 1, 0], Math.PI / 2));
-      for (const sx of [-0.12, 0.12]) {
-        P('cyl', [sx, ly + 0.07, zc - 0.05], tilt, [0.56, 0.085, 0.085], gun);                               // tubes
-        P('cyl', [sx, ly + 0.07 + 0.096, zc - 0.31], tilt, [0.02, 0.06, 0.06], dk);                           // dark muzzle
-      }
+      drawPod(draws, BM, e, dk, gun);
     }
     // two doors hinged on the outer edges, swinging up and out to ~110 deg
     const a = e * 1.92, t = 0.022;
@@ -249,14 +304,20 @@ export function instances() {
     const ax = cross([0, 0, 1], d);
     const s2 = len(ax), c2 = d[2];
     const q = s2 < 1e-5 ? (c2 > 0 ? Q_ID : qAxis([0, 1, 0], Math.PI)) : qAxis(scale(ax, 1 / s2), Math.atan2(s2, c2));
-    const W = trs(m.pos, q, [0.45, 0.45, 0.45]);   // roof-launcher size: about as long as the hatch
-    draws.push({ key: 'box', m: M.multiply(W, trs([0, 0, 0], Q_ID, [0.13, 0.13, 0.95])), color: [0.42, 0.43, 0.4, 1.2], emit: off });
-    draws.push({ key: 'box', m: M.multiply(W, trs([0, 0, 0.5], Q_ID, [0.09, 0.09, 0.12])), color: [0.6, 0.08, 0.05, 1], emit: off });
-    draws.push({ key: 'box', m: M.multiply(W, trs([0, 0, -0.38], Q_ID, [0.42, 0.03, 0.18])), color: [0.2, 0.2, 0.2, 0.6], emit: off });
-    draws.push({ key: 'box', m: M.multiply(W, trs([0, 0, -0.38], Q_ID, [0.03, 0.42, 0.18])), color: [0.2, 0.2, 0.2, 0.6], emit: off });
+    const W = M.multiply(trs(m.pos, qMul(q, qAxis([0, 0, 1], m.spin * m.t * 5)), [1, 1, 1]), trs([0, 0, 0], qAxis([0, 1, 0], -Math.PI / 2), [1, 1, 1]));   // nose along +X
+    const P = (key, c, sc, color, emit = off) => draws.push({ key, m: M.multiply(W, trs(c, Q_ID, sc)), color, emit });
+    P('rbody', [0, 0, 0], [1, 1, 1], ROCKET.body);
+    P('rnose', [0, 0, 0], [1, 1, 1], ROCKET.nose);
+    P('cyl', [0.1, 0, 0], [0.02, 0.0755, 0.0755], ROCKET.band);
+    P('cyl', [-0.12, 0, 0], [0.035, 0.0755, 0.0755], ROCKET.band);
+    // fins fold out as it clears the tube
+    const f = 0.075 + 0.11 * clamp((m.t - 0.03) / 0.1, 0, 1);
+    P('box', [-0.2, 0, 0], [0.075, f, 0.005], ROCKET.band);
+    P('box', [-0.2, 0, 0], [0.075, 0.005, f], ROCKET.band);
     if (m.motor) {
-      const fl = 0.75 + Math.random() * 0.5;
-      draws.push({ key: 'box', m: M.multiply(W, trs([0, 0, -0.62], Q_ID, [0.1, 0.1, 0.35 * fl])), color: [1, 0.6, 0.2, 0], emit: [18 * fl, 9 * fl, 3 * fl, 0] });
+      const k = 0.8 + Math.random() * 0.4;
+      P('rflame', [-0.25, 0, 0], [0.55 * k, 0.085, 0.085], [0, 0, 0, 0], [15 * k, 5.5 * k, 1.2 * k, 0]);
+      P('rflame', [-0.25, 0, 0], [0.26 * k, 0.05, 0.05], [0, 0, 0, 0], [30, 24, 16, 0]);
     }
   }
 

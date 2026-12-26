@@ -14,14 +14,20 @@ It needs a browser with WebGPU: Chrome or Edge 113+, or Safari 26+. No dependenc
 
 ![Gameplay](screenshots/gameplay.jpg)
 
+## Rounds
+
+You have three minutes to score as many points as you can with jumps, rolls, two-wheel driving and destroyed bombs.
+At zero the score is stored in the browser and a new round starts right away. A trick already under way when the
+time runs out still counts, and a wreck costs you time, not points.
+
 ## Controls
 
 | Key | Action |
 |---|---|
-| `W A S D` / arrows | Drive (Z/Q also work on AZERTY) |
+| `↑` `↓` `←` `→` | Drive (`W A S D` and `Z Q S D` also work) |
 | `Shift` | Boost |
 | `Space` | Handbrake |
-| `F` / left click | Missiles (from a roof launcher): they chase nearby animals, or blast a jump crater ahead of you |
+| `F` | Missiles (from a roof launcher): they chase nearby animals, or blast a jump crater ahead of you |
 | `R` | Put the car back on its wheels and repair it |
 | `L` | Day / night |
 | `N` | New terrain |
@@ -33,6 +39,9 @@ It needs a browser with WebGPU: Chrome or Edge 113+, or Safari 26+. No dependenc
 | `B` | Next explosion look (compare the techniques) |
 | `Ctrl+I` | Rival car on/off |
 | Scroll | Camera distance |
+
+**Rocks** are solid. Most are anchored in the ground and won't budge; the loose ones shoot out from under the tires or
+roll away. Blasts throw the loose ones, and tear out or shatter the anchored ones close by.
 
 In the air, the arrows (or the stick) turn the car very slightly, to line up the landing: up / down tips the nose,
 left / right rolls it to that side.

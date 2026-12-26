@@ -1,9 +1,10 @@
 // Score, jump meter and dashboard updates.
 import { clamp, qRot } from './math.js';
 import { car, state } from './state.js';
-import { $, hudBal, hudBalNeedle, hudBest, hudEl, hudScore, odoKm, setOdoKm } from './dom.js';
+import { $, hudBal, hudBalNeedle, hudBest, hudEl, hudScore, hudTime, odoKm, setOdoKm } from './dom.js';
 import { down, touch } from './input.js';
 import { countTurns } from './air.js';
+import { bestRound } from './flow.js';
 import { GEARS, dashGear, setDashGear } from './engine-sound.js';
 import { bars } from './camera.js';
 
@@ -11,7 +12,7 @@ const fpsEl = $('fpsMeter');
 let fpsN = 0, fpsT = 0;
 // Jump meter: live distance from the takeoff point while airborne, frozen result after the landing
 export const jumpMeter = { el: null, result: null };
-const meterText = (mult, d) => `${mult > 0 ? `<span class="jm-n">×${mult.toFixed(1)}</span> ` : ''}<span>${d.toFixed(1)}<small> m</small></span>`;
+const meterText = (mult, d) => `<span>${d.toFixed(1)}<small> m</small></span>${mult > 0 ? ` <span class="jm-n">×${mult.toFixed(1)}</span>` : ''}`;
 try { state.bestJump = +(localStorage.getItem('boomrun.bestJump') || 0); } catch (e) { /* storage blocked */ }
 function updateJumpMeter(dt) {
   if (!jumpMeter.el) {
@@ -68,7 +69,11 @@ export function updateHud(dt) {
     fpsN = 0; fpsT = 0;
   }
   hudScore.textContent = Math.floor(state.score);
-  hudBest.textContent = 'best ' + state.best;
+  const last = state.rounds[state.rounds.length - 1];
+  hudBest.textContent = last ? `best ${bestRound()} · last ${last.s}` : 'no score yet';
+  const left = Math.max(0, Math.ceil(state.clock));
+  hudTime.textContent = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
+  hudTime.classList.toggle('low', left <= 10);
   const hp = clamp(state.health, 0, 100);
   {
     const sp = Math.hypot(car.vel[0], car.vel[2]);

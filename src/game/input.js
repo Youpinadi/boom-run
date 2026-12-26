@@ -67,11 +67,6 @@ window.addEventListener('blur', () => { for (const k in keys) keys[k] = false; }
 $('startBtn').addEventListener('click', () => { api.ensureAudio(); start(); });
 
 export const down = (...ks) => ks.some((k) => keys[k]);
-export let mouseFire = false;
-document.getElementById('scene').addEventListener('pointerdown', (e) => {
-  if (state.mode === 'playing' && e.pointerType === 'mouse' && e.button === 0) mouseFire = true;
-});
-window.addEventListener('pointerup', (e) => { if (e.pointerType === 'mouse') mouseFire = false; });
 
 export const touch = { steer: 0, gas: false, brake: false, hand: false, boost: false, fire: false };
 if (api.mobile) {

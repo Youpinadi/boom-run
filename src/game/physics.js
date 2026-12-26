@@ -10,6 +10,7 @@ import { shedAt, wreckCar } from './wreck.js';
 import { airTrim, landJump, rampSpin } from './air.js';
 import { metalCrunch } from './crash-sound.js';
 import { impactMark } from './tires.js';
+import { hitRocks, rockBump } from './rocks.js';
 
 export function groundNormal(x, z) {
   const e = 0.35;
@@ -82,9 +83,9 @@ export function physicsStep(h) {
     // swallowed by the tire instead of jolting the car
     const FP = 0.34;
     const FD = FP * 0.7071;
-    const tireH = (x, z) => (api.heightAt(x, z) * 2 + api.heightAt(x + FP, z) + api.heightAt(x - FP, z)
+    const tireH = (x, z) => Math.max(rockBump(x, z), (api.heightAt(x, z) * 2 + api.heightAt(x + FP, z) + api.heightAt(x - FP, z)
       + api.heightAt(x, z + FP) + api.heightAt(x, z - FP) + api.heightAt(x + FD, z + FD) + api.heightAt(x - FD, z + FD)
-      + api.heightAt(x + FD, z - FD) + api.heightAt(x - FD, z - FD)) / 10;
+      + api.heightAt(x + FD, z - FD) + api.heightAt(x - FD, z - FD)) / 10);
     let t = (hp[1] - tireH(hp[0], hp[2])) / up[1];
     for (let k = 0; k < 2; k++) {
       const p = sub(hp, scale(up, t));
@@ -307,6 +308,7 @@ export function physicsStep(h) {
     car.angVel = add(car.angVel, invI(cross(r, J)));
   }
   if (lift > 0) car.pos[1] += lift;
+  hitRocks(h, invI);
 
   // Air / landing bookkeeping for stunts
   const wasGrounded = car.grounded;

@@ -9,7 +9,8 @@ export const state = {
   t: 0,
   score: 0,
   bonus: 0,
-  best: (() => { try { return +(localStorage.getItem('boomrun-best') || 0); } catch (_) { return 0; } })(),
+  clock: 0,            // seconds left in the round
+  rounds: (() => { try { const r = JSON.parse(localStorage.getItem('boomrun.rounds')); return Array.isArray(r) ? r : []; } catch (_) { return []; } })(),   // finished rounds, oldest first: { s: score, at: ms }
   health: 100,
   bombs: [],
   spawnTimer: 2,

@@ -36,6 +36,8 @@
   <link rel="modulepreload" href="src/game/ramps.js">
   <link rel="modulepreload" href="src/game/render.js">
   <link rel="modulepreload" href="src/game/rival.js">
+  <link rel="modulepreload" href="src/game/rock-sound.js">
+  <link rel="modulepreload" href="src/game/rocks.js">
   <link rel="modulepreload" href="src/game/state.js">
   <link rel="modulepreload" href="src/game/tires.js">
   <link rel="modulepreload" href="src/game/update.js">
@@ -63,20 +65,21 @@
 
   <div id="hud" hidden>
     <div class="hud-top">
+      <div class="hud-block time"><span class="lbl">TIME</span><span id="hudTime">3:00</span></div>
       <div class="hud-block score"><span class="lbl">SCORE</span><span id="hudScore">0</span><span id="hudBest" class="best"></span></div>
     </div>
     <div id="dashSlot"></div>
     <div id="fpsMeter">-- fps</div>
     <div id="hudBal"><div class="bal-zone"></div><div id="hudBalNeedle"></div><span>BALANCE</span></div>
     <div id="hudPopup"></div>
-    <div class="hud-keys"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> / arrows drive · <kbd>Shift</kbd> boost · <kbd>F</kbd>/click missiles · <kbd>Space</kbd> handbrake · <kbd>Enter</kbd> slow-mo (hold) · <kbd>R</kbd> reset</div>
+    <div class="hud-keys"><kbd>↑</kbd><kbd>↓</kbd><kbd>←</kbd><kbd>→</kbd> drive · <kbd>Shift</kbd> boost · <kbd>F</kbd> missiles · <kbd>Space</kbd> handbrake · <kbd>Enter</kbd> slow-mo (hold) · <kbd>R</kbd> reset</div>
   </div>
 
   <div id="overlay" hidden>
     <h1 id="ovTitle">BOOM RUN</h1>
     <p id="ovText"></p>
     <button id="startBtn">Start (Enter)</button>
-    <p class="ov-keys"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> or arrows to drive · <kbd>Shift</kbd> boost · <kbd>F</kbd> or click: missiles · <kbd>Space</kbd> handbrake · <kbd>Enter</kbd> hold for slow-mo · scroll to zoom · <kbd>H</kbd> sim settings</p>
+    <p class="ov-keys"><kbd>↑</kbd><kbd>↓</kbd><kbd>←</kbd><kbd>→</kbd> to drive · <kbd>Shift</kbd> boost · <kbd>F</kbd> missiles · <kbd>Space</kbd> handbrake · <kbd>Enter</kbd> hold for slow-mo · scroll to zoom · <kbd>H</kbd> sim settings</p>
     <p class="ov-keys">Controller: <kbd>RT</kbd> gas · <kbd>LT</kbd> brake · left stick steer · <kbd>A</kbd> boost · <kbd>X</kbd> missiles · <kbd>B</kbd> handbrake · <kbd>LB</kbd> slow-mo · <kbd>Y</kbd> repair</p>
   </div>
 
@@ -153,6 +156,7 @@
   <script src="src/math.js"></script>
   <script src="src/shaders.js"></script>
   <script src="src/fluid.js"></script>
+  <script src="src/rocks.js"></script>
   <script src="src/dash.js"></script>
   <script src="src/main.js"></script>
 </body>

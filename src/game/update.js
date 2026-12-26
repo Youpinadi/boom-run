@@ -4,8 +4,8 @@ import { COM_Y, K } from './config.js';
 import { add, qRot, rand } from './math.js';
 import { car, state } from './state.js';
 import { popup } from './dom.js';
-import { down, mouseFire, pollPad, touch } from './input.js';
-import { gameOver, start } from './flow.js';
+import { down, pollPad, touch } from './input.js';
+import { start, stepRound } from './flow.js';
 import { explodeBomb, sceneryExplosion } from './bombs.js';
 import { fireMissile, updateMissiles } from './missiles.js';
 import { runDetach, updateLoose } from './wreck.js';
@@ -14,6 +14,7 @@ import { roofClunk, updateEngine } from './engine-sound.js';
 import { scrapeChatter, whistle } from './crash-sound.js';
 import { boostFx } from './boost.js';
 import { updateWeeds } from './weeds.js';
+import { updateRocks } from './rocks.js';
 import { checkPads } from './pads.js';
 import { updateAI } from './rival.js';
 import { updatePets } from './animals.js';
@@ -23,6 +24,7 @@ import { updateHud } from './hud.js';
 
 export function update(dt) {
   pollPad();
+  updateRocks(dt);
   // Physics substeps
   car.bodyTouch = {};
   if (dt > 0) {
@@ -79,9 +81,9 @@ export function update(dt) {
     if (Math.random() < (burning ? (car.dead ? 0.22 : 0.4) : 0.12 + 0.3 * sev)) api.spawnSmoke(hood[0], hood[1], hood[2], sev, burning, car.vel[0], car.vel[2]);
   }
 
-  // Missiles (hold F / left mouse / FIRE)
+  // Missiles (hold F / FIRE)
   state.fireCooldown -= dt;
-  const wantFire = state.mode === 'playing' && !car.dead && (down('f') || mouseFire || touch.fire);
+  const wantFire = state.mode === 'playing' && !car.dead && (down('f') || touch.fire);
   // one press is enough: it opens the roof and the missile goes as soon as the hatch is open
   if (wantFire && !state.fireWas) state.fireQueued = true;
   state.fireWas = wantFire;
@@ -128,7 +130,6 @@ export function update(dt) {
 
   if (state.mode === 'playing') {
     state.t += dt;
-    state.score = state.t * 10 + state.bonus;
     state.spawnTimer -= dt;
     if (state.spawnTimer <= 0) {
       state.spawnTimer = rand(3.5, 6);
@@ -151,9 +152,11 @@ export function update(dt) {
     }
   }
 
+  if (state.mode !== 'menu') stepRound(dt);
+
   if (state.mode === 'dead') {
     state.deadTimer += dt;
-    if (state.deadTimer > 5) { gameOver(); start(); }   // no screen: back on the road by itself
+    if (state.deadTimer > 5) start();   // no screen: back on the road by itself
   }
 
   updateEngine();

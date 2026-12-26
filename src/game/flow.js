@@ -25,10 +25,9 @@ export function placeCar(x, z, yaw) {
 
 export function start() {
   api.clearScene();
+  if (state.mode !== 'dead') newRound();   // after a wreck the round goes on, with its score and its clock
   state.mode = 'playing';
   state.t = 0;
-  state.score = 0;
-  state.bonus = 0;
   state.health = 100;
   state.bombs = [];
   state.missiles = [];
@@ -79,17 +78,38 @@ function toMenu() {
   state.bombs = [];
   hudEl.hidden = true;
   stopEngine();
-  showOverlay('menu');
+  showOverlay();
 }
 
-export function gameOver() {
-  const final = Math.floor(state.score);
-  const record = final > state.best;
-  if (record) {
-    state.best = final;
-    try { localStorage.setItem('boomrun-best', String(final)); } catch (_) { /* storage unavailable */ }
-  }
-  popup(record ? `NEW RECORD  ${final}` : `SCORE ${final}`);
+// A round lasts three minutes of game time (slow motion slows the clock too). At zero the score is stored
+// and the next round starts straight away, without interrupting the driving.
+const ROUND_T = 180, LAST_TRICK_T = 6, ROUNDS_KEPT = 100;
+export function bestRound() { return state.rounds.reduce((m, r) => Math.max(m, r.s), 0); }
+
+export function stepRound(dt) {
+  state.score = state.bonus;
+  state.clock -= dt;
+  if (state.clock > 0) return;
+  // a trick already under way when the time runs out still counts
+  if ((car.air || state.twoPending) && !car.dead && state.clock > -LAST_TRICK_T) return;
+  endRound();
+}
+
+function endRound() {
+  const final = Math.floor(state.score), record = final > bestRound();
+  // the oldest rounds are dropped, never the best one
+  const all = [...state.rounds, { s: final, at: Date.now() }], top = Math.max(...all.map((r) => r.s));
+  while (all.length > ROUNDS_KEPT) all.splice(all[0].s === top ? 1 : 0, 1);
+  state.rounds = all;
+  try { localStorage.setItem('boomrun.rounds', JSON.stringify(all)); } catch (_) { /* storage unavailable */ }
+  popup(record ? `TIME!  NEW RECORD  ${final}` : `TIME!  SCORE ${final}`, true);
+  newRound();
+}
+
+function newRound() {
+  state.clock = ROUND_T;
+  state.score = 0;
+  state.bonus = 0;
 }
 
 export function resetUpright() {

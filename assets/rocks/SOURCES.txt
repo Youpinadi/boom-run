@@ -1,0 +1,3 @@
+Photoscanned rocks from Poly Haven (https://polyhaven.com), CC0: namaqualand_boulder_03, _04, _05, _06,
+namaqualand_rocks_01, namaqualand_stones_01. Simplified to three levels of detail and repacked
+(rocks.bin; textures: N_a = albedo, N_n = normal x, y + ambient occlusion).

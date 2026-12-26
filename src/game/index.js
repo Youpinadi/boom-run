@@ -16,13 +16,15 @@ import { loopAt } from './loops.js';
 import { blastFocus, camera, cine, fluidHold, timeK, zoom } from './camera.js';
 import { fillUniforms, instances } from './render.js';
 import { update } from './update.js';
+import { blastRocks, resetRocks, rockList, rocksDebug, updateRocks } from './rocks.js';
 
 export function createGame() {
+  updateRocks.rival = () => (rivalActive() ? aiCar : null);
   placeCar(roadX(-12), -12, Math.atan2(roadDX(-12), 1));
 
   // No start screen: drop straight into the game once the engine is set up
   setTimeout(start, 0);
-  window.__boomCar = { shot: () => cine && cine.shot, pads: () => pads, roadSD, loopAt, pets, petBlast, rampInfo, ai, aiCar, aiWheels, AIN, car, wheels, HULL, state, dents, dentFromWorld, api, placeCar, instances: () => instances(), desertAt, weeds, wreckCar };   // debug handle (console inspection)
+  window.__boomCar = { shot: () => cine && cine.shot, pads: () => pads, roadSD, loopAt, pets, petBlast, rampInfo, ai, aiCar, aiWheels, AIN, car, wheels, HULL, state, dents, dentFromWorld, api, placeCar, instances: () => instances(), desertAt, weeds, wreckCar, rocks: rocksDebug };   // debug handle (console inspection)
 
   return {
     update,
@@ -38,6 +40,7 @@ export function createGame() {
     },
     // cars that push the missiles' smoke around
     plumeCars: () => (state.mode !== 'playing' ? [] : rivalActive() ? [car, aiCar] : [car]),
+    rocks: rockList, blastRocks, resetRocks,
     zoom,
     instances,
     fillUniforms,

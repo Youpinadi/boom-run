@@ -2363,7 +2363,7 @@ fn pebbles(xz: vec2f, cellSize: f32) -> f32 {
 const GRASS_N = 1536u;         // grid cells per side (~70 m radius; thinned with distance)
 const GRASS_SP = 0.092;        // cell size (m): ~2x the blades per square metre
 const GRASS_MAX = 240000u;
-struct Blade { a: vec4f, b: vec4f, c: vec4f };   // a: root.xyz, height; b: facing angle, lushness, sun, width; c: burn, flatten, rnd, clump hash
+struct Blade { a: vec4f, b: vec4f, c: vec4f, d: vec4f };   // a: root.xyz, height; b: facing angle, lushness, sun, width; c: burn, flatten, rnd, clump hash; d.xy: laid down by blasts (direction x amount)
 `;
   const grassBuild = COMMON + LIGHTING + HEIGHT + CLOUDS + TRACK + GRASS + SMOKE_SHADOW + PADS + /* wgsl */ `
 @group(0) @binding(0) var<uniform> G: Globals;
@@ -2372,6 +2372,22 @@ struct Blade { a: vec4f, b: vec4f, c: vec4f };   // a: root.xyz, height; b: faci
 @group(0) @binding(9) var<storage, read> T: array<f32>;
 @group(0) @binding(11) var<storage, read_write> blades: array<Blade>;
 @group(0) @binding(12) var<storage, read_write> args: array<atomic<u32>, 4>;
+// Blasts that laid the grass down for good: centre xz, how far the front has got, strength. info.x = count
+struct Laid { info: vec4f, b: array<vec4f, 48> };
+@group(0) @binding(13) var<uniform> laid: Laid;
+fn laidAt(xz: vec2f, rnd: f32) -> vec2f {
+  var o = vec2f(0.0);
+  for (var i = 0; i < i32(laid.info.x); i++) {
+    let b = laid.b[i];
+    let d = xz - b.xy;
+    let r = length(d);
+    // flat all round the blast, then more and more blades still standing further out
+    let k = (1.0 - smoothstep(24.0, 46.0, r / b.w + (rnd - 0.5) * 14.0)) * (1.0 - smoothstep(62.0, 80.0, r + (rnd - 0.5) * 12.0)) * smoothstep(-3.0, 1.0, b.z - r);
+    if (k <= 0.0) { continue; }
+    o = mix(o, d / max(r, 0.1) * max(k, length(o)), k);     // the latest blast decides the direction
+  }
+  return o;
+}
 // Tufts: every blade belongs to the nearest of a set of jittered points (Voronoi), and shares part of its
 // direction, height and tint with the rest of its tuft. Returns the tuft's centre and hash
 const TUFT = 0.5;
@@ -2458,7 +2474,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   hgt *= 1.0 - smoothstep(R - 14.0, R - 1.0, dc);   // grow in smoothly at the edge instead of popping
   let idx = atomicAdd(&args[1], 1u);
   if (idx >= GRASS_MAX) { return; }
-  blades[idx] = Blade(vec4f(p, hgt), vec4f(fract(tuft.z * 3.7 + (r2 - 0.5) * 0.75 + 1.0) * 6.2831853, gc.y, cloudShadow(p) * skyCloudShadow(p), width), vec4f(burn, flat, r1, tuft.z));
+  blades[idx] = Blade(vec4f(p, hgt), vec4f(fract(tuft.z * 3.7 + (r2 - 0.5) * 0.75 + 1.0) * 6.2831853, gc.y, cloudShadow(p) * skyCloudShadow(p), width), vec4f(burn, flat, r1, tuft.z), vec4f(laidAt(xz, r5), 0.0, 0.0));
 }
 `;
   const grassDraw = COMMON + LIGHTING + GRASS + /* wgsl */ `
@@ -2569,8 +2585,17 @@ fn wnoise(p: vec2f) -> f32 {   // smooth value noise for the wind gust field
   }
   let fl = bl.c.y;                                     // trampled by the car: lies down
   lean += facing * fl * 2.2;
+  // Laid down by a blast: it stays there, pointing away from it, each blade a little its own way; the wind
+  // and whatever passes by barely move it any more
+  let lay = saturate(length(bl.d.xy));
+  if (lay > 0.01) {
+    let a = (rnd - 0.5) * 0.9;
+    let away = bl.d.xy / length(bl.d.xy);
+    let dir = vec2f(away.x * cos(a) - away.y * sin(a), away.x * sin(a) + away.y * cos(a));
+    lean = mix(lean, dir * (1.7 + 1.3 * rnd2) + lean * 0.12, lay);
+  }
   let ll = length(lean);
-  let lmax = 1.5 + max(fl * 1.2, press * 0.8);
+  let lmax = 1.5 + max(max(fl * 1.2, press * 0.8), lay * 1.5);
   if (ll > lmax) { lean *= lmax / ll; }
   // The blade is a quadratic Bezier curve: straight up from the root, then over towards the lean. Scaled so
   // that it keeps its length however far it bends (after Jahrmann & Wimmer 2017)
@@ -2578,7 +2603,7 @@ fn wnoise(p: vec2f) -> f32 {   // smooth value noise for the wind gust field
   let ll2 = length(lean);
   let dirL = select(facing, lean / max(ll2, 1e-4), ll2 > 1e-3);
   // (a stalk is stiff: it sways less, and its few vertices would show a sharp bend)
-  let th = min(atan(ll2) * select(1.0, 0.45, stalk) + 0.45 * fl + 0.35 * press, 1.52);
+  let th = min(atan(ll2) * select(1.0, mix(0.45, 1.0, lay), stalk) + 0.2 * lay + 0.45 * fl + 0.35 * press, 1.52);
   var p2 = vec3f(dirL.x * sin(th), cos(th), dirL.y * sin(th));
   var p1 = vec3f(0.0, 0.62 * cos(th * 0.75) + 0.02, 0.0) + vec3f(dirL.x, 0.0, dirL.y) * 0.5 * smoothstep(0.9, 1.5, th);
   let lenB = (2.0 * length(p2) + length(p1) + length(p2 - p1)) / 3.0;
@@ -2617,7 +2642,7 @@ fn wnoise(p: vec2f) -> f32 {   // smooth value noise for the wind gust field
   base = mix(base * vec3f(0.85, 0.72, 0.6), base, smoothstep(0.0, 0.35, t));      // browner at the foot
   base = mix(base, vec3f(0.025, 0.02, 0.015), bl.c.x);
   base = mix(base, base * vec3f(1.2, 1.1, 0.75), fl * 0.6);   // crushed blades: paler, bruised
-  base *= 1.0 + (0.25 * gust + 0.6 * press) * t * (1.0 - fl);                   // wind sheen: bowed blades show their pale side
+  base *= 1.0 + (0.25 * gust * (1.0 - lay) + max(0.6 * press, 0.3 * lay)) * t * (1.0 - fl);                   // wind sheen: bowed blades show their pale side
 
   let nf = normalize(cross(ac, tang));
   var o: VO;
@@ -2674,6 +2699,127 @@ fn wnoise(p: vec2f) -> f32 {   // smooth value noise for the wind gust field
 `;
 
   // ---------------------------------------------------------------------------
+  // Photoscanned rocks, sitting in the ground they stand on: soil gathered at the foot, dust on the top faces,
+  // a dark wet band where they stand in water
+  const rocks = COMMON + LIGHTING + HEIGHT + CLOUDS + SMOKE_SHADOW + /* wgsl */ `
+@group(0) @binding(0) var<uniform> G: Globals;
+struct Rock { model: mat4x4f, tint: vec4f, k: vec4f };     // tint: soil colour + texture layer; k: radius on the ground, height above it, ground y, scale
+@group(0) @binding(1) var<storage, read> rk: array<Rock>;
+@group(0) @binding(7) var noise3: texture_3d<f32>;
+@group(0) @binding(8) var rsamp: sampler;
+@group(0) @binding(11) var texA: texture_2d_array<f32>;
+@group(0) @binding(12) var texN: texture_2d_array<f32>;
+@group(0) @binding(13) var tsamp: sampler;
+struct VO {
+  @builtin(position) pos: vec4f,
+  @location(0) world: vec3f,
+  @location(1) n: vec3f,
+  @location(2) uv: vec2f,
+  @location(3) k: vec3f,                       // height above the ground, height above the water, sunlight
+  @location(4) @interpolate(flat) i: u32,
+};
+@vertex fn vs(@location(0) p: vec4f, @location(1) n: vec4f, @location(2) uv: vec2f, @builtin(instance_index) ii: u32) -> VO {
+  let r = rk[ii];
+  let w = r.model * vec4f(p.xyz, 1.0);
+  var o: VO;
+  o.pos = G.viewProj * w;
+  o.world = w.xyz;
+  o.n = normalize((r.model * vec4f(n.xyz, 0.0)).xyz);
+  o.uv = uv;
+  o.k = vec3f(w.y - heightAt(w.xz), w.y - waterLevelAt(w.xz), cloudShadow(w.xyz) * skyCloudShadow(w.xyz));
+  o.i = ii;
+  return o;
+}
+@fragment fn fs(in: VO) -> @location(0) vec4f {
+  let r = rk[in.i];
+  let layer = i32(r.tint.w + 0.5);
+  var albedo = textureSample(texA, tsamp, in.uv, layer).rgb;
+  let t = textureSample(texN, tsamp, in.uv, layer).rgb;
+  let dist = length(G.camPos - in.world);
+  let V = (G.camPos - in.world) / dist;
+  // normal map, with the tangent frame worked out from the screen-space derivatives
+  let N0 = normalize(in.n);
+  let dp1 = dpdx(in.world); let dp2 = dpdy(in.world);
+  let du1 = dpdx(in.uv); let du2 = dpdy(in.uv);
+  let a = cross(dp2, N0); let b = cross(N0, dp1);
+  let T = a * du1.x + b * du2.x; let B2 = a * du1.y + b * du2.y;
+  let im = inverseSqrt(max(max(dot(T, T), dot(B2, B2)), 1e-20));
+  let xy = t.xy * 2.0 - 1.0;
+  let nz = sqrt(max(1.0 - dot(xy, xy), 0.05));
+  let n = normalize(B2 * im * xy.y - T * im * xy.x + N0 * nz);       // (screen y and texture v both run down)
+  var ao = t.z;
+
+  // the soil it stands in: heaped up unevenly at the foot, a film of dust on the faces that look up
+  let lum = dot(albedo, vec3f(0.3, 0.6, 0.1));
+  let band = 0.04 + 0.2 * r.k.w;
+  let foot = 1.0 - smoothstep(0.0, band, in.k.x + (lum - 0.2) * band * 1.6);
+  let film = 0.3 * smoothstep(0.35, 0.95, n.y) * smoothstep(0.45, 0.1, lum);
+  let soil = r.tint.rgb * 0.42;
+  albedo = mix(albedo, albedo * (0.35 + 1.25 * r.tint.rgb), 0.65);      // stone from around here
+  albedo = mix(albedo, soil, max(foot * 0.85, film));
+  // wet: darker and shiny below the waterline and a few centimetres above it
+  let wet = 1.0 - smoothstep(0.02, 0.1, in.k.y);
+  albedo *= mix(1.0, 0.42, wet);
+  let rough = mix(0.82, 0.22, wet);
+
+  // open sky dims towards the ground
+  ao *= mix(0.45, 1.0, smoothstep(-0.02, 0.55 * r.k.w + 0.05, in.k.x));
+  let L = sunDir();
+  let nl = saturate(dot(n, L)) * smoothstep(-0.12, 0.12, dot(N0, L));
+  let sun = G.sky1.xyz * in.k.z;
+  let bounce = r.tint.rgb * 0.35 * (G.sky1.xyz * L.y * in.k.z + G.sky2.xyz) * saturate(0.5 - 0.5 * n.y);
+  var c = albedo * (sun * nl + G.sky2.xyz * (0.6 + 0.4 * n.y) * ao + bounce * ao + explosionLight(in.world, n, 0.15));
+  if (nightK() > 0.0) { c += albedo * (headlight(in.world, n, G.carShadow) + headlight(in.world, n, G.carShadow2)) * nightK(); }
+  let hv = normalize(L + V);
+  let m = rough * rough; let nh = saturate(dot(n, hv));
+  let dd = nh * nh * (m * m - 1.0) + 1.0;
+  let fres = 0.04 + 0.96 * pow(1.0 - saturate(dot(hv, V)), 5.0);
+  c += sun * nl * min(m * m / (3.14159 * dd * dd), 12.0) * fres * 0.25 / max(0.25, m);
+  let rv = reflect(-V, n);
+  c += mix(G.sky3.xyz * 0.6, G.sky4.xyz, saturate(rv.y)) * (0.04 + 0.5 * pow(1.0 - saturate(dot(n, V)), 5.0)) * ao * mix(0.12, 1.0, wet);
+  c = mix(c, G.sky3.xyz * 0.92, 1.0 - exp(-dist * 0.0007 * (1.0 + 0.3 * exp(-max(in.world.y, 0.0) * 0.02))));
+  return vec4f(c, 1.0);
+}
+
+// Shadow: a small grid draped over the ground. Sharp at the foot, softer towards the tip, plus the dark
+// contact line all round
+struct SO { @builtin(position) pos: vec4f, @location(0) p: vec2f, @location(1) @interpolate(flat) i: u32 };
+fn shadowLen(h: f32) -> f32 { let L = sunDir(); return min(h * length(L.xz) / max(L.y, 0.1), 5.0 * h) * 0.8; }
+@vertex fn vsShadow(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> SO {
+  let r = rk[ii];
+  let q = vi / 6u;
+  let c = array<vec2f, 6>(vec2f(0.0, 0.0), vec2f(1.0, 0.0), vec2f(0.0, 1.0), vec2f(0.0, 1.0), vec2f(1.0, 0.0), vec2f(1.0, 1.0))[vi % 6u];
+  let g = (vec2f(f32(q % 8u), f32(q / 8u)) + c) / vec2f(8.0, 5.0);
+  let h = max(r.k.y, 0.0);
+  let R = r.k.x * 1.7 + 0.04;
+  let p = vec2f(mix(-R, R + shadowLen(h), g.x), mix(-R, R, g.y));
+  let d = -normalize(sunDir().xz + vec2f(1e-5, 0.0));
+  let xz = r.model[3].xz + d * p.x + vec2f(-d.y, d.x) * p.y;
+  let w = vec3f(xz.x, heightAt(xz), xz.y);
+  let dist = length(w - G.camPos);
+  var o: SO;
+  o.pos = G.viewProj * vec4f(w + vec3f(0.0, 0.02 + dist * 0.0025, 0.0), 1.0);
+  o.p = p;
+  o.i = ii;
+  return o;
+}
+@fragment fn fsShadow(in: SO) -> @location(0) vec4f {
+  let r = rk[in.i];
+  let R = r.k.x; let h = max(r.k.y, 0.0);
+  let len = shadowLen(h);
+  let t = saturate(in.p.x / max(len, 1e-3));
+  let d = length(in.p - vec2f(t * len, 0.0)) - R * mix(0.92, 0.55, t);
+  let soft = 0.05 * R + 0.02 + 0.3 * R * t;
+  let lift = saturate(1.0 - (r.model[3].y - r.k.z - r.k.w) / (4.0 * r.k.w));     // up in the air: fades away
+  let a = (1.0 - smoothstep(-soft, soft, d)) * lift;
+  let sunL = dot(G.sky1.xyz, vec3f(0.3, 0.6, 0.1)) * sunDir().y;
+  let sky = dot(G.sky2.xyz, vec3f(0.3, 0.6, 0.1));
+  let k = mix(1.0, sky / (sky + sunL), a);
+  let ao = 1.0 - 0.55 * exp(-max(length(in.p) - R * 0.85, 0.0) / (0.22 * R + 0.01)) * lift;
+  let edge = 1.0 - smoothstep(0.8, 1.0, abs(in.p.y) / (R * 1.7 + 0.04));
+  return vec4f(vec3f(mix(1.0, k * ao, edge)), 1.0);
+}
+`;
   // Missile plume: a tube of real smoke along the flight path. Each segment between two nodes is ray-marched
   // on its own (density integrated along the view ray, Beer-Lambert). Neighbouring segments are cut by the same
   // plane, so they fill the tube without ever overlapping: no beads, no rings. The billows are 3D noise carried
@@ -3361,5 +3507,5 @@ struct VO {
 }
 `;
 
-  window.SHADERS = { simulate, sky, ground, crater, rut, skid, print, shiftT, bake, shiftH, shift3D, mesh, particles, plume, waves, shiftW, grassBuild, grassDraw, bloom, composite, lib: { COMMON, LIGHTING, FULLSCREEN_VS, CLOUDS, HEIGHT } };
+  window.SHADERS = { simulate, sky, ground, crater, rut, skid, print, shiftT, bake, shiftH, shift3D, mesh, particles, plume, rocks, waves, shiftW, grassBuild, grassDraw, bloom, composite, lib: { COMMON, LIGHTING, FULLSCREEN_VS, CLOUDS, HEIGHT } };
 })();

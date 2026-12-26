@@ -755,6 +755,27 @@
       [0.292, 0.18, 0.292, 0.0],                                  // rim face
       [0.1, 0.18, 0.1, 0.0],                                      // back of the wheel
     ], 48);
+    // Turned parts (axis along X): the profile runs so that its left side is the outside, so a tube has a real bore
+    const lathe = (pts, SEG) => {
+      const base = v.length / 6, first = idx.length;
+      let vb = 0;
+      for (let k = 0; k + 1 < pts.length; k++) {
+        const [x0, r0] = pts[k], [x1, r1] = pts[k + 1], L = Math.hypot(x1 - x0, r1 - r0), nx = (r0 - r1) / L, nr = (x1 - x0) / L;
+        for (let i = 0; i <= SEG; i++) {
+          const a = (i / SEG) * Math.PI * 2, c = Math.cos(a), s = Math.sin(a);
+          v.push(x0, r0 * c, r0 * s, nx, nr * c, nr * s, x1, r1 * c, r1 * s, nx, nr * c, nr * s);
+        }
+        for (let i = 0; i < SEG; i++) { const b = vb + i * 2; idx.push(b, b + 2, b + 1, b + 1, b + 2, b + 3); }
+        vb += (SEG + 1) * 2;
+      }
+      return { first, count: idx.length - first, base };
+    };
+    ranges.ltube = lathe([[-0.26, 0.044], [-0.26, 0.05], [-0.25, 0.055], [0.25, 0.055], [0.253, 0.059], [0.285, 0.059], [0.3, 0.053], [0.3, 0.049], [0.285, 0.045], [-0.26, 0.044]], 28);
+    ranges.rbody = lathe([[-0.27, 0], [-0.24, 0.016], [-0.265, 0.026], [-0.245, 0.03], [-0.23, 0.037], [0.12, 0.037]], 24);
+    const ogive = [];
+    for (let i = 0; i <= 9; i++) { const t = i / 9; ogive.push([0.12 + 0.15 * t, 0.037 * Math.sqrt(Math.max(0, 1 - t * t * (0.55 + 0.45 * t)))]); }
+    ranges.rnose = lathe(ogive, 24);
+    ranges.rflame = lathe([[-1, 0], [-0.62, 0.22], [-0.25, 0.46], [-0.06, 0.5], [0, 0.36]], 16);
     ranges.wtire = wheelTire;
     ranges.wrim = wheelRim;
     // Car primitives: key "car:<mesh>:<primitive>". The body (mesh 0) is subdivided so it can dent.
@@ -818,6 +839,8 @@
   const meshIB = device.createBuffer({ size: meshes.indices.byteLength, usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST });
   device.queue.writeBuffer(meshIB, 0, meshes.indices);
   const MAX_INST = 2048;
+  const rocks = window.createRockRenderer({ device, hdrFormat: HDR_FORMAT, depthFormat: DEPTH_FORMAT, uniformBuf, sampler: repeatSampler, buildMips,
+    mobile: MOBILE, base: () => sim.groundEntries() });
   const instBuf = device.createBuffer({ size: MAX_INST * 96, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
   const instData = new Float32Array(MAX_INST * 24);
   const meshModule = mod(S.mesh, 'mesh');
@@ -1029,8 +1052,10 @@
 
   // ---- 3D grass: compute-scattered blades, drawn indirectly
   const GRASS_N = MOBILE ? 256 : 1536, GRASS_MAX = MOBILE ? 50000 : 240000;
-  const bladeBuf = device.createBuffer({ size: GRASS_MAX * 48, usage: GPUBufferUsage.STORAGE });
+  const bladeBuf = device.createBuffer({ size: GRASS_MAX * 64, usage: GPUBufferUsage.STORAGE });
   const grassArgs = device.createBuffer({ size: 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST });
+  const LAID_MAX = 48, laidU = new Float32Array(4 + LAID_MAX * 4);    // blasts that laid the grass down
+  const laidBuf = device.createBuffer({ size: laidU.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   const grassArgsInit = new Uint32Array([27, 0, 0, 0]);   // three blades of 7 vertices, joined
   const grassPipe = (code) => device.createComputePipeline({ layout: 'auto', compute: { module: mod(code, 'grassBuild'), entryPoint: 'main' } });
   const grassFull = { n: GRASS_N, pipe: grassPipe(S.grassBuild) };
@@ -1155,6 +1180,15 @@
     pl.head = plumeNode(pl, b[0], b[1], b[2], dir, 0);     // the open end follows the nozzle
     pl.fed = true;
     if (Math.random() < dt * 60) add(b[0], b[1], b[2], -dir[0] * 4, -dir[1] * 4, -dir[2] * 4, rand(0.05, 0.08), 0, KIND.fire, rand(0.2, 0.28), 1.7, 6.0, 0, 3.0, -0.8);
+  }
+  // A missile leaving its tube: flash and flame at the muzzle
+  function launchBlast(a, ax, cv) {
+    add(a[0], a[1], a[2], cv[0], cv[1], cv[2], 0.05, 0, KIND.flash, 0.24, 1, 0, 0, 0, 0);
+    addLight({ x: a[0], y: a[1] + 0.3, z: a[2], i0: 12, cool: 0.09, rise: 0, maxRise: 0 });
+    for (let i = 0; i < 7; i++) {
+      const s = rand(3, 12), v = (k) => cv[k] + ax[k] * s + rand(-0.7, 0.7);
+      add(a[0], a[1], a[2], v(0), v(1), v(2), rand(0.06, 0.13), 0, KIND.fire, rand(0.1, 0.2), 1.7, 6, 0, 3, 0.8);
+    }
   }
   // Smooth landing: a burst of volumetric dust squeezed out from under the car, then a weaker one as it
   // rolls on. Each keeps part of the car's speed, slows down and settles.
@@ -1465,9 +1499,7 @@
         ],
       },
     };
-    const groundBG = (pipeline) => device.createBindGroup({
-      layout: pipeline.getBindGroupLayout(0),
-      entries: [
+    const groundEntries = () => [
         { binding: 0, resource: { buffer: uniformBuf } },
         { binding: 3, resource: LOW.createView() },
         { binding: 4, resource: linearClamp3 },
@@ -1480,8 +1512,10 @@
         { binding: 11, resource: groundMats.a.createView({ dimension: '2d-array' }) },
         { binding: 12, resource: groundMats.n.createView({ dimension: '2d-array' }) },
         { binding: 13, resource: repeatSampler },
-      ],
-    });
+    ];
+    const groundBG = (pipeline) => device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: groundEntries() });
+    sim.groundEntries = groundEntries;
+    if (rocks.bind) rocks.bind();
     sim.bindGround = () => { terrainBG = groundBG(terrainPipeline); };
     sim.bindGround();
     grassQ = settings.quality === 'high' ? grassFull : grassLight;
@@ -1498,6 +1532,7 @@
         { binding: 9, resource: { buffer: trkBuf } },
         { binding: 11, resource: { buffer: bladeBuf } },
         { binding: 12, resource: { buffer: grassArgs } },
+        { binding: 13, resource: { buffer: laidBuf } },
       ],
     });
     sim.volumeBG = device.createBindGroup({
@@ -2026,7 +2061,8 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
     skidCount = 0; skidHead = 0;
     device.queue.submit([enc.finish()]);
     lights.length = 0;
-    scorches.length = 0;
+    scorches.length = 0; laid.length = 0;
+    if (game) game.resetRocks();
     emitters.length = 0;
     craters.length = 0;
     plumes.length = 0; puffs.length = 0;
@@ -2312,17 +2348,43 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
   const SWAY_LIFE = 3.2;   // seconds until the grass it flattened has settled again
   const shocks = [];
   function addShock(x, y, z, power, blast) {
+    if (game && game.blastRocks) game.blastRocks(x, y, z, Math.cbrt(power) * (0.6 + 0.8 * Math.min(1.7, blast / 30)));
     if (power < 0.5) return;   // bomblets and fuel splashes: too small
     shocks.push({ x, y, z, size: Math.cbrt(power), k: Math.min(1.7, blast / 30), t: 0 });
     if (shocks.length > 4) shocks.shift();
+    layGrass(x, y, z, shocks[shocks.length - 1]);
+  }
+  const frontRadius = (size, t) => 7 * size * Math.pow(Math.min(t / 0.05, 1), 0.4) + SHOCK_SPEED * Math.max(0, t - 0.05);
+  // The grass a blast lays down stays down. When the list is full, the blast farthest from the view is forgotten
+  const laid = [];
+  function layGrass(x, y, z, s) {
+    const up = Math.max(0, y - cpuHeightAt(x, z) - 3);
+    const g = Math.min(2.2, s.size * (0.6 + 0.8 * s.k)) / (1 + up / 12);     // a blast high up presses less
+    if (g < 0.25) return;
+    laid.push({ x, z, g, size: s.size, t: 0 });
+    if (laid.length <= LAID_MAX) return;
+    let far = 0, fd = -1;
+    laid.forEach((l, i) => { const d = Math.hypot(l.x - camPos[0], l.z - camPos[2]); if (d > fd) { fd = d; far = i; } });
+    laid.splice(far, 1);
+  }
+  function stepLaid(dt) {
+    let n = 0;
+    for (const l of laid) {
+      l.t += dt;
+      if (Math.hypot(l.x - camPos[0], l.z - camPos[2]) > 75 + 86) continue;    // no blade drawn there
+      laidU.set([l.x, l.z, frontRadius(l.size, l.t), l.g], 4 + 4 * n++);
+    }
+    laidU[0] = n;
+    device.queue.writeBuffer(laidBuf, 0, laidU, 0, 4 + 4 * n);
   }
   function stepShocks(dt) {
+    stepLaid(dt);
     for (const s of shocks) s.t += dt;
     while (shocks.length && shocks[0].t > SWAY_LIFE) shocks.shift();
     for (let i = 0; i < 4; i++) {
       const s = shocks[i], o = 256 + i * 4;
       if (!s) { uniforms.fill(0, o, o + 4); uniforms[272 + i] = 0; uniforms[280 + i] = 0; continue; }
-      const R = 7 * s.size * Math.pow(Math.min(s.t / 0.05, 1), 0.4) + SHOCK_SPEED * Math.max(0, s.t - 0.05);
+      const R = frontRadius(s.size, s.t);
       s.R = R;
       uniforms[o] = s.x; uniforms[o + 1] = s.y; uniforms[o + 2] = s.z; uniforms[o + 3] = R;
       uniforms[272 + i] = 2.0 * s.size * s.k * 20 / (20 + R) * Math.max(0, 1 - s.t / SHOCK_LIFE);
@@ -2628,6 +2690,7 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
       for (const [first, count] of terrainRuns) main.drawIndexed(count, 1, first);
       window.__terrainTris = terrainRuns.reduce((a, r) => a + r[1], 0) / 3;
     }
+    if (!SKIP.rocks) { rocks.prepare(game ? game.rocks(camPos) : []); rocks.drawShadows(main); }
     if (!SKIP.grass) {
       main.setPipeline(grassDrawPipeline);
       main.setBindGroup(0, grassDrawBG);
@@ -2639,6 +2702,7 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
       main.setVertexBuffer(0, skidVB);
       main.draw(skidCount * 6);
     }
+    if (!SKIP.rocks) rocks.draw(main);
     if (game) {
       const draws = game.instances().slice(0, MAX_INST);
       if (draws.length) {
@@ -3124,6 +3188,7 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
   createSim();
   loadGroundMats().catch((e) => console.warn('Ground textures unavailable, keeping the plain ground:', e));
   createTargets();
+  rocks.load().catch((e) => console.warn('Rocks unavailable:', e));
 
   // The game's modules use `api` as soon as they load, so it is filled in first
   const { api } = await import('./game/api.js');
@@ -3140,9 +3205,10 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
     presets: PRESETS,
     domainHalf: DOMAIN.width / 2,
     mobile: MOBILE,
-    shocks: () => shocks,
+    shocks: () => shocks, laid: () => laid,
     setPads: (a) => uniforms.set(a, 284),
-    addRut, addSkid, spawnDust, detonateFar, addPrint, startPlume, feedPlume, landDust, setDents, setDentFrame, addTrailSeg,
+    addRut, addSkid, spawnDust, detonateFar, addPrint, startPlume, feedPlume, launchBlast, landDust, setDents, setDentFrame, addTrailSeg,
+    rockShapes: () => rocks.shapes,
     waterAt: cpuWaterAt, addWaveDrop, spawnSplash, spawnSmoke, stampWater,
     // glass shard: tiny glinting fleck, ballistic, settles on the ground
     spawnGlass: (x, y, z, vx, vy, vz) => add(x, y, z, vx, vy, vz, 1.4 + Math.random() * 1.2, 0, 9, 0.012 + Math.random() * 0.01, 0, 0, 0, 0.3, 0),

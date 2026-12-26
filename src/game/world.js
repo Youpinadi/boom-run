@@ -53,7 +53,8 @@ function biomeType(cx, cy) {
   const r = hashI(cx + 7, cy + 733);
   return r < 0.34 ? 0 : r < 0.52 ? 1 : r < 0.66 ? 2 : r < 0.8 ? 3 : 4;
 }
-export function desertAt(x, z) {
+// Weights of the special regions (red clay, salt, dark gravel, 4th), like the shader's biome()
+function biomeAt(x, z) {
   const wx = x + TOFF[0] * 0.7 + (gnoise(x * 0.005 + 3, z * 0.005 + 7) - 0.5) * 150 + (gnoise(x * 0.02 + 5, z * 0.02 + 1) - 0.5) * 30;
   const wz = z + TOFF[1] * 0.7 + (gnoise(x * 0.005 + 11, z * 0.005 + 2) - 0.5) * 150 + (gnoise(x * 0.02 + 2, z * 0.02 + 9) - 0.5) * 30;
   const gx = wx / 320, gz = wz / 320, cx = Math.floor(gx), cz = Math.floor(gz);
@@ -64,10 +65,21 @@ export function desertAt(x, z) {
     const d = Math.hypot(gx - ax - hashI(ax + 401, az + 17), gz - az - hashI(ax + 23, az + 409));
     ds.push([d, ax, az]); d1 = Math.min(d1, d);
   }
-  let acc = 0, ws = 0;
-  for (const [d, ax, az] of ds) { const wt = Math.exp(-(d - d1) * 160 / 14); const t = biomeType(ax, az); acc += (t === 1 || t === 2 ? 1 : 0) * wt; ws += wt; }
-  const road = sstep(ROAD_HW + 2, ROAD_HW + 14, Math.abs(roadSD(x, z)));
-  const bio = acc / ws * (0.35 + 0.65 * road);
-  const sand = sstep(0.48, 0.72, fbm(x * 0.018 + 40, z * 0.018 + 2, 4));
-  return Math.min(1, Math.max(bio, sand));
+  const acc = [0, 0, 0, 0]; let ws = 0;
+  for (const [d, ax, az] of ds) { const wt = Math.exp(-(d - d1) * 160 / 14); const t = biomeType(ax, az); if (t) acc[t - 1] += wt; ws += wt; }
+  const k = (0.35 + 0.65 * sstep(ROAD_HW + 2, ROAD_HW + 14, Math.abs(roadSD(x, z)))) / ws;
+  return acc.map((a) => a * k);
+}
+const sandAt = (x, z) => sstep(0.48, 0.72, fbm(x * 0.018 + 40, z * 0.018 + 2, 4));
+export function desertAt(x, z) {
+  const b = biomeAt(x, z);
+  return Math.min(1, Math.max(b[0] + b[1], sandAt(x, z)));
+}
+// Colour of the loose soil (same as the blast waves' dust in fluid.js)
+export function groundTint(x, z) {
+  const b = biomeAt(x, z);
+  let t = [0.36, 0.235, 0.15];
+  const to = (c, k) => { t = t.map((v, i) => v + (c[i] - v) * Math.min(1, k)); };
+  to([0.44, 0.345, 0.24], sandAt(x, z)); to([0.42, 0.2, 0.115], b[0]); to([0.56, 0.52, 0.45], b[1]); to([0.13, 0.12, 0.115], b[2]);
+  return t;
 }

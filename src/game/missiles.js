@@ -1,7 +1,8 @@
 // Missiles, their targets, and the craters they carve as jumps.
+import { rockAt } from './rocks.js';
 import { api } from './api.js';
 import { COM_Y } from './config.js';
-import { Q_ID, add, clamp, cross, dot, len, norm, qRot, rand, scale, sub, trs } from './math.js';
+import { Q_ID, add, clamp, cross, dot, len, norm, qAxis, qRot, rand, scale, sub, trs } from './math.js';
 import { car, state } from './state.js';
 import { popup } from './dom.js';
 import { explodeBomb } from './bombs.js';
@@ -13,7 +14,7 @@ import { ROOT, SQUASH } from './render.js';
 const MAX_MISSILES = 14;
 const BOOST_T = 0.22;   // s
 const SEEK_COS = Math.cos(30 * Math.PI / 180);   // seekers only see 30 deg either side of straight ahead
-// Roof launcher (body-mesh units): a hatch in the roof opens, a twin-tube launcher rises out of it
+// Roof launcher (body-mesh units): a hatch in the roof opens, a pod of three tubes side by side rises out of it
 export const HATCH = { zc: 0.45, hw: 0.31, len: 0.72, y: 1.1 };
 export function bodyMatrix() {
   const bn = api.carModel.find((n) => n.name === 'body');
@@ -21,14 +22,24 @@ export function bodyMatrix() {
   return M.multiply(M.multiply(W, SQUASH), trs(bn.t, bn.r, bn.s));
 }
 export const TUBE_TILT = 0.35;   // the tubes point forward and this much up (rad)
-export function launcherY(e) { return HATCH.y - 0.1 + 0.2 * e; }
+// The three tubes, seen from the pod's center, in firing order: left, right, middle
+export const TUBES = [[-0.122, 0], [0.122, 0], [0, 0]];
+export const tubeAge = TUBES.map(() => 9);   // s since each one was fired (recoil, glowing bore)
+let nextTube = 0;
+// Pod frame (e: 0 stowed .. 1 up): the tubes point to -Z. It rises first, then tips up; a shot kicks it back
+export function podMatrix(BM, e) {
+  const last = Math.min(...tubeAge), kick = last < 0.3 ? Math.sin(Math.min(1, last / 0.03) * Math.PI / 2) * Math.exp(-last * 14) : 0;
+  const up = clamp((e - 0.45) / 0.55, 0, 1), a = TUBE_TILT * up * up * (3 - 2 * up);
+  return M.multiply(BM, trs([0, HATCH.y - 0.17 + 0.36 * e - 0.02 * kick, HATCH.zc - 0.02 + 0.06 * kick], qAxis([1, 0, 0], a + 0.05 * kick), [1, 1, 1]));
+}
 export function fireMissile() {
   if (state.missiles.length >= MAX_MISSILES) return;
   const f = car.heading;
   const side = (state.launcher = -state.launcher);
   // mouth of a tube, and the way it points in the world (whatever the car's attitude)
-  const BM = bodyMatrix(), ty = Math.sin(TUBE_TILT), tz0 = -Math.cos(TUBE_TILT);
-  const at = (k) => { const q = M.transform(BM, side * 0.12, launcherY(1) + 0.07 + ty * k, HATCH.zc - 0.05 + tz0 * k, 1); return [q[0], q[1], q[2]]; };
+  const PM = podMatrix(bodyMatrix(), 1), tube = nextTube;
+  nextTube = (nextTube + 1) % TUBES.length;
+  const at = (k) => { const q = M.transform(PM, TUBES[tube][0], TUBES[tube][1], -k, 1); return [q[0], q[1], q[2]]; };
   const pos = at(0.3), axis = norm(sub(at(1), at(0)));
   // Impact point: in front of the car's nose, 24-34 m ahead, leading for the car's own speed
   // (ahead of the tubes, that is: mid-stunt they may point backwards)
@@ -65,6 +76,8 @@ export function fireMissile() {
   }
   state.missiles.push({ pos, core: pos.slice(), vel, dir: axis, axis, t: 0, target, pet, jump,
     seed: Math.random() * 6.283, spin: side, motor: false });
+  tubeAge[tube] = 0;
+  api.launchBlast(at(0.36), axis, car.vel);
   whoosh();
 }
 
@@ -142,6 +155,7 @@ function updateJump(dt) {
 
 export function updateMissiles(dt) {
   updateJump(dt);
+  for (let i = 0; i < tubeAge.length; i++) tubeAge[i] += dt;
   const c = api.domainCenter();
   for (let i = state.missiles.length - 1; i >= 0; i--) {
     const m = state.missiles[i];
@@ -201,12 +215,13 @@ export function updateMissiles(dt) {
     }
 
     const ground = api.heightAt(m.pos[0], m.pos[2]);
+    const rock = m.motor && m.t > 0.25 && rockAt(m.pos);
     const hitPet = m.pet && m.motor && len(sub(m.pos, m.pet.pos)) < 1.4 * (m.pet.s || 1);
-    if (hitPet || m.pos[1] <= ground + 0.15 || m.t > 6) {
+    if (hitPet || rock || m.pos[1] <= ground + 0.15 || m.t > 6) {
       state.missiles.splice(i, 1);
       const dc = Math.hypot(m.pos[0] - car.pos[0], m.pos[2] - car.pos[2]);
       // too close to line up, or beyond the ground that can be carved: an ordinary hit
-      if (m.jump && !car.dead && dc > 20 && dc < 62) jumpImpact(m.pos[0], m.pos[2], m.jump);
+      if (m.jump && !rock && !car.dead && dc > 20 && dc < 62) jumpImpact(m.pos[0], m.pos[2], m.jump);
       else missileImpact(m.pos[0], Math.max(m.pos[1], ground), m.pos[2]);
     }
   }
