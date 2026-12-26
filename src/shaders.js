@@ -412,6 +412,21 @@ fn spiralRamp(d: vec2f, ang: f32, cw: f32) -> Ramp {
 const SPIRAL_D = 18.0;
 fn isSpiralSlot(k: i32) -> bool { return false; }   // half loops removed
 
+// No two ramps alike: each kit gets its own face length, lip slope and bank (a, b: hashes in 0..1).
+// The total length stays the same, so nothing moves. Mirrored in game/ramps.js (varyKit).
+fn varyKit(K0: Kit, a: f32, b: f32) -> Kit {
+  var K = K0;
+  if (K.LH > 2.5 && K.LH < 3.5) { K.H *= mix(0.75, 1.35, a); return K; }   // rollers: just the height
+  if (K.LH > 3.5 && K.LH < 4.5) { return K; }
+  K.L = K0.L * mix(0.8, 1.12, a);
+  K.gap = K0.gap + K0.L - K.L;
+  let banked = abs(K.tw) > 0.01;
+  K.cv = min(select(mix(0.19, 0.4, b), mix(0.22, 0.35, b), banked), 4.6 / (0.7 * K.L));
+  K.H = K.cv * 0.7 * K.L;
+  K.tw *= mix(1.15, 0.75, a);
+  return K;
+}
+
 fn bigRamp(xz: vec2f) -> Ramp {
   var out = Ramp(0.0, 0.0, 0.0, 0.0, 0.0);
   let cell = floor(xz / RAMP_CELL + 0.5);
@@ -447,6 +462,7 @@ fn bigRamp(xz: vec2f) -> Ramp {
       if (rv < 0.35) { K = Kit(11.0, 2.4, 7.0, 0.32, 0.0, 10.0, 1.0, sdF, 22.0, 11.0); }   // hip
       else { K = Kit(15.0, 2.6, 10.0, 0.3, 0.5 * sdF, 12.0, 0.0, 0.0, 22.0, 13.0); }      // twisted
     }
+    K = varyKit(K, hashI(ci + vec2i(131, 59)), hashI(ci + vec2i(61, 173)));
     return jumpKit(u + kitLen(K) * 0.5, v, K);
   }
   if (kind == 4) {
@@ -622,7 +638,7 @@ fn roadKit(k: i32) -> Kit {
     K = Kit(18.0, 2.6, 8.0, 0.3, -0.5 * away, 18.0, 5.0, away, 28.0, 15.0);
   }
   if (k == 0) { K = Kit(16.0, 3.6, 7.0, 0.3, 0.0, 22.0, 0.0, 0.0, 30.0, 12.0); }   // a big one just ahead of the start
-  return K;
+  return varyKit(K, hashI(vec2i(k, 6101)), hashI(vec2i(k, 6103)));
 }
 fn slotSide(k: i32) -> f32 { return select(-1.0, 1.0, ((k + i32(TOFF.x)) & 1) == 0); }
 // slot has a kit? (not a chain, a loop, or right next to a chain)

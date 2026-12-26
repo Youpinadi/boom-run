@@ -84,12 +84,14 @@ export function fireMissile() {
 // ---- Missile jump: a round crater whose raised rim is the takeoff ramp. The car runs up the
 // outside of it and flies over the hole, through a fireball bursting out of it
 // Kinds of jump: rim crest radius r, bowl depth, rim height h (m), takeoff angle (deg)
+// Each one comes out a different size and steepness
 const JUMPS = [
   { r: 8, depth: 1.4, h: 2.2, angle: 22 },    // classic
-  { r: 5.5, depth: 1.8, h: 1.9, angle: 32 },  // small and steep: high and short
-  { r: 9, depth: 0.9, h: 1.6, angle: 14 },    // wide and shallow: low and long
-  { r: 11, depth: 2.4, h: 3.0, angle: 21 },   // huge
-  { r: 7, depth: 2.2, h: 2.6, angle: 28 },    // deep
+  { r: 5.5, depth: 1.8, h: 1.9, angle: 33 },  // small and steep: high and short
+  { r: 9.5, depth: 0.9, h: 1.4, angle: 13 },  // wide and shallow: low and long
+  { r: 11.5, depth: 2.6, h: 3.2, angle: 21 }, // huge
+  { r: 7, depth: 2.2, h: 2.7, angle: 29 },    // deep
+  { r: 4.5, depth: 1.2, h: 1.2, angle: 25 },  // a hop
 ];
 const outerR = (J) => J.r + 1.7 * J.h / Math.tan(J.angle * Math.PI / 180);
 let lastJump = -1;
@@ -100,7 +102,11 @@ function pickJump() {
   const from = ok.length > 1 ? ok.filter((i) => i !== lastJump) : ok.length ? ok : [1];
   lastJump = from[Math.floor(Math.random() * from.length)];
   const J = JUMPS[lastJump];
-  return { r: J.r * rand(0.92, 1.08), depth: J.depth, h: J.h * rand(0.92, 1.08), angle: J.angle + rand(-2, 2) };
+  const s = rand(0.85, 1.15), angle = J.angle + rand(-3, 4), r = J.r * s;
+  // How it throws the car: landing off to one side, the car takes the rim at an angle and rolls that way;
+  // dead ahead, a steep rim flips it and a gentler one just sends it flying
+  const side = Math.random() < 0.45, off = side ? (Math.random() < 0.5 ? -1 : 1) * r * rand(0.24, 0.36) : 0;
+  return { r, depth: J.depth * rand(0.8, 1.25), h: J.h * s * rand(0.9, 1.1), angle, off, kick: side ? 'roll' : angle > 26 || Math.random() < 0.3 ? 'flip' : null };
 }
 function travelDir() {
   const sp = Math.hypot(car.vel[0], car.vel[2]);
@@ -116,7 +122,7 @@ function aimJump(m) {
   const gap = clamp(v * 1.4, 28, 42) + outerR(m.jump);
   let best = null, bs = 1e9;
   for (const o of left < 0.8 && m.t > 0.5 ? [0, -6, 6, -12, 12] : [0]) {
-    const D = Math.max(gap + o, 28) + v * left, x = car.pos[0] + d[0] * D, z = car.pos[2] + d[2] * D;
+    const D = clamp(gap + o, 28, 57) + v * left, x = car.pos[0] + d[0] * D + d[2] * m.jump.off, z = car.pos[2] + d[2] * D - d[0] * m.jump.off;
     const at = (k) => api.heightAt(x + d[0] * k, z + d[2] * k);
     const a = at(-18), b = at(18);
     let bump = Math.abs(o) * 0.02;
@@ -130,7 +136,9 @@ function aimJump(m) {
 }
 function jumpImpact(x, z, J) {
   const power = clamp((J.r / 8) ** 2, 0.6, 1.8);
-  const d = norm([x - car.pos[0], 0, z - car.pos[2]]);   // lined up with the car
+  // the car's line, which passes to one side of the middle when the crater is off-centre
+  const dx = x - car.pos[0], dz = z - car.pos[2], D = Math.hypot(dx, dz) || 1, s = clamp(J.off / D, -0.5, 0.5), c = Math.sqrt(1 - s * s);
+  const d = [(dx * c - dz * s) / D, 0, (dz * c + dx * s) / D];
   api.detonate(x, z, power, 'jumpHit', true);
   api.addJumpCrater(x, z, J.r, J.depth, J.h, J.angle, car.pos[0] + d[0] * 20, car.pos[2] + d[2] * 20);
   state.jump = { x, z, d, t: 0, fired: false, r: J.r, power, kind: J };

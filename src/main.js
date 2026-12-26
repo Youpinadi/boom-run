@@ -1959,7 +1959,7 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
     addShock(cx, cy, cz, power, P.blast);
 
     // Crater: carved into the heightmap over the first few frames
-    if (P.crater[1] > 0) addCrater(cx, cz, radius * P.crater[0], P.crater[1] * s * rand(0.85, 1.15), P.rim[0] * s * rand(0.85, 1.2), P.rim[1] + rand(-3, 3));
+    if (P.crater[1] > 0) addCrater(cx, cz, radius * P.crater[0] * rand(0.8, 1.25), P.crater[1] * s * rand(0.7, 1.3), P.rim[0] * s * rand(0.7, 1.4), Math.max(8, P.rim[1] + rand(-6, 7)));
     const area = s * s;
 
     // Flash
