@@ -12,7 +12,8 @@ const fpsEl = $('fpsMeter');
 let fpsN = 0, fpsT = 0;
 // Jump meter: live distance from the takeoff point while airborne, frozen result after the landing
 export const jumpMeter = { el: null, result: null };
-const styleText = (s) => (s.fire > 1 ? `<span class="jm-x">FIRE ×${s.fire.toFixed(1)}</span>` : '') + (s.animals ? `<span class="jm-x">${s.animals} ANIMAL${s.animals > 1 ? 'S' : ''} ×${s.pet.toFixed(1)}</span>` : '');
+const styleText = (s) => (s.fire > 1 ? `<span class="jm-x">FIRE ×${s.fire.toFixed(1)}</span>` : '') + (s.animals ? `<span class="jm-x">${s.animals} ANIMAL${s.animals > 1 ? 'S' : ''} ×${s.pet.toFixed(1)}</span>` : '')
+  + (s.petals ? `<span class="jm-x">${s.petals} PETAL${s.petals > 1 ? 'S' : ''} ×${s.petal.toFixed(1)}</span>` : '');
 const meterText = (mult, d, s) => `<span>${d.toFixed(1)}<small> m</small></span>${mult > 0 ? ` <span class="jm-n">×${mult.toFixed(1)}</span>` : ''}${styleText(s)}`;
 // The jump didn't end on the wheels: the counter breaks like glass
 export function breakMeter() {

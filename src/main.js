@@ -700,15 +700,16 @@
   }
 
   const groundModule = mod(MOBILE ? S.ground.replace('SEE_FAR = 1.0', 'SEE_FAR = 0.4') : S.ground, 'ground');
-  const makeGroundPipeline = (entryPoint) => device.createRenderPipeline({
+  // By far the slowest shader to compile (a second or more): done in the background, or the whole page would
+  // freeze meanwhile. The menu shows up right away and the first frame is drawn once it is ready
+  const groundReady = device.createRenderPipelineAsync({
     layout: 'auto',
-    vertex: { module: groundModule, entryPoint },
+    vertex: { module: groundModule, entryPoint: 'vsTerrain' },
     fragment: { module: groundModule, entryPoint: 'fs', targets: [{ format: HDR_FORMAT }] },
     primitive: { cullMode: 'none' },
     depthStencil: { format: DEPTH_FORMAT, depthWriteEnabled: true, depthCompare: 'less' },
   });
-  const terrainPipeline = makeGroundPipeline('vsTerrain');
-  const terrainSunBG = sunBG(terrainPipeline);
+  let terrainPipeline = null, terrainSunBG = null;
   let terrainBG = null; // created in createSim() (they need the smoke volume for shadows)
 
   // Instanced meshes: unit box, unit cylinder (axis along X), plus the car model's primitives
@@ -1111,16 +1112,23 @@
   // ---- 3D grass: compute-scattered blades, drawn indirectly
   const GRASS_N = MOBILE ? 256 : 1536, GRASS_MAX = MOBILE ? 50000 : 240000;
   const bladeBuf = device.createBuffer({ size: GRASS_MAX * 64, usage: GPUBufferUsage.STORAGE });
-  const grassArgs = device.createBuffer({ size: 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST });
-  const LAID_MAX = 48, laidU = new Float32Array(4 + LAID_MAX * 4);    // blasts that laid the grass down
+  const flowerBuf = device.createBuffer({ size: 16384 * 4, usage: GPUBufferUsage.STORAGE });
+  const grassArgs = device.createBuffer({ size: 48, usage: GPUBufferUsage.COPY_SRC | GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST });
+  const LAID_MAX = 48, PATH_MAX = 192, PATH_AT = 4 + LAID_MAX * 4, laidU = new Float32Array(PATH_AT + 8 + PATH_MAX * 4);    // blasts that laid the grass down
   const laidBuf = device.createBuffer({ size: laidU.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  const petalBuf = device.createBuffer({ size: 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+  const petals = { pending: false, total: 0 };       // petals the car has flown through, counted on the GPU
+  const flowerArgsInit = new Uint32Array([10 * 16 + 18, 0, 0, 0]);   // ten petals at most, and the heart
   const grassArgsInit = new Uint32Array([27, 0, 0, 0]);   // three blades of 7 vertices, joined
-  const grassPipe = (code) => device.createComputePipeline({ layout: 'auto', compute: { module: mod(code, 'grassBuild'), entryPoint: 'main' } });
-  const grassFull = { n: GRASS_N, pipe: grassPipe(S.grassBuild) };
+  // Slow to compile too (see groundReady): only the version in use is, in the background. The grass appears once it is ready
+  const loadGrass = (g) => g.ready || (g.ready = device.createComputePipelineAsync({ layout: 'auto', compute: { module: mod(g.code, 'grassBuild'), entryPoint: 'main' } })
+    .then((pipe) => { g.pipe = pipe; if (sim) sim.bindGrass(); }));
+  const grassFull = { n: GRASS_N, code: S.grassBuild };
   // Low / Medium: fewer cells to scatter and about half the blades, each a bit wider so the field stays full
-  const grassLight = MOBILE ? grassFull : { n: 1024, pipe: grassPipe(S.grassBuild
+  const grassLight = MOBILE ? grassFull : { n: 1024, code: S.grassBuild
     .replace('const GRASS_N = 1536u;', 'const GRASS_N = 1024u;').replace('const GRASS_SP = 0.092;', 'const GRASS_SP = 0.128;')
-    .replace('let width = 0.042 /', 'let width = 0.054 /')) };
+    .replace('let width = 0.042 /', 'let width = 0.054 /') };
+  loadGrass(settings.quality === 'high' ? grassFull : grassLight);
   let grassQ = grassFull;
   const grassDrawModule = mod(S.grassDraw, 'grassDraw');
   const grassDrawPipeline = device.createRenderPipeline({
@@ -1135,6 +1143,18 @@
     entries: [{ binding: 0, resource: { buffer: uniformBuf } }, { binding: 11, resource: { buffer: bladeBuf } }],
   });
   const grassSunBG = sunBG(grassDrawPipeline);
+  const flowerPipeline = device.createRenderPipeline({
+    layout: 'auto',
+    vertex: { module: grassDrawModule, entryPoint: 'vsHead' },
+    fragment: { module: grassDrawModule, entryPoint: 'fsHead', targets: [{ format: HDR_FORMAT }] },
+    primitive: { topology: 'triangle-strip', cullMode: 'none' },
+    depthStencil: { format: DEPTH_FORMAT, depthWriteEnabled: true, depthCompare: 'less' },
+  });
+  const flowerBG = device.createBindGroup({
+    layout: flowerPipeline.getBindGroupLayout(0),
+    entries: [{ binding: 0, resource: { buffer: uniformBuf } }, { binding: 11, resource: { buffer: bladeBuf } }, { binding: 14, resource: { buffer: flowerBuf } }],
+  });
+  const flowerSunBG = sunBG(flowerPipeline);
   let grassBuildBG = null;   // created in createSim (needs the smoke volume for shadows)
 
   // ---- Tire ruts (compute into the crater heightmap) and skid marks (darkening strips)
@@ -1221,10 +1241,13 @@
   const plumes = [];
   const plumeData = new Float32Array(PLUME_MAX * PLUME_FLOATS);
   let plumeCount = 0;
-  function startPlume() { const p = { nodes: [], head: null, along: Math.random() * 50, left: 0 }; plumes.push(p); return p; }
+  // Tire smoke is laid the same way, kind 1 (rubber, on asphalt) or 2 (dust): softer, thinner, shorter-lived
+  const TIRE_LIFE = 1.7;
+  function startPlume(kind = 0) { const p = { kind, w: 0, v: null, nodes: [], head: null, along: Math.random() * 50, left: 0 }; plumes.push(p); return p; }
   function plumeNode(pl, x, y, z, dir, age) {
     const a = pl.along;     // slow swelling along the trail, so it isn't a perfect tube
     const k = 1 + 0.2 * Math.sin(a * 0.55) + 0.14 * Math.sin(a * 0.23 + 1.3);
+    if (pl.kind) return { r: 0.14, x, y, z, x0: x, y0: y, z0: z, vx: pl.v[0], vy: pl.v[1], vz: pl.v[2], age, k, w: pl.w, big: pl.big || 0, lift: (pl.kind === 1 ? 1.5 : 0.7) * (1 + (pl.big || 0)) };
     return { r: 0.16, x, y, z, x0: x, y0: y, z0: z, vx: -dir[0] * 7, vy: -dir[1] * 7, vz: -dir[2] * 7, age, k, lift: 2.2 + 1.8 * Math.sin(a * 0.9) * Math.sin(a * 0.41) };   // hotter lumps rise more
   }
   function feedPlume(pl, a, b, dir, dt) {
@@ -1238,6 +1261,7 @@
     pl.left = flown - (d - PLUME_GAP);
     pl.head = plumeNode(pl, b[0], b[1], b[2], dir, 0);     // the open end follows the nozzle
     pl.fed = true;
+    if (pl.kind && !plumes.includes(pl)) plumes.push(pl);     // the scene was cleared meanwhile
   }
   // A missile leaving its tube lights up the car and the ground around. The flame and the smoke are the plume's own
   function launchBlast(a) { addLight({ x: a[0], y: a[1] + 0.3, z: a[2], i0: 12, cool: 0.09, rise: 0, maxRise: 0 }); }
@@ -1287,14 +1311,14 @@
     const wx = settings.wind, wz = settings.wind * 0.3, T = simTime * 0.5;
     const list = [], cars = dt > 0 && plumes.length && game && game.plumeCars ? game.plumeCars() : [];
     for (let i = plumes.length - 1; i >= 0; i--) {
-      const pl = plumes[i], N = pl.nodes;
+      const pl = plumes[i], N = pl.nodes, LIFE = pl.kind ? TIRE_LIFE : PLUME_LIFE;
       if (dt > 0) {
         if (!pl.fed && pl.head) { N.push(pl.head); pl.head = null; }   // the missile is gone: the end drifts off too
         pl.fed = false;
         const drag = Math.exp(-3 * dt);
         for (const n of N) {
           n.age += dt;
-          const e = 2.2 * Math.min(1, n.age * 2.5) * dt;
+          const e = (pl.kind ? 1.1 : 2.2) * Math.min(1, n.age * 2.5) * dt;
           for (let o = 0, f = 0.3, amp = 1; o < 2; o++, f *= 2.1, amp *= 0.5) {
             const X = n.x * f + o * 1.7, Y = n.y * f + o * 9.2, Z = n.z * f + o * 3.1;
             n.vx += e * amp * (Math.sin(Y * 1.3 + T) + Math.cos(Z * 1.7 - T));
@@ -1308,11 +1332,11 @@
             const push = Math.exp(-q * q) * 90 * s.k * s.size * 20 / (20 + s.R) * dt;
             n.vx += ex / r * push; n.vz += ez / r * push;
           }
-          for (const c of cars) carThroughSmoke(n, c, dt);
+          if (!pl.kind || n.age > 0.7) for (const c of cars) carThroughSmoke(n, c, dt);
           n.vx = wx + (n.vx - wx) * drag; n.vz = wz + (n.vz - wz) * drag; n.vy = n.vy * drag + n.lift * Math.exp(-n.age) * dt;
           n.x += n.vx * dt; n.y += n.vy * dt; n.z += n.vz * dt;
         }
-        while (N.length && N[0].age > PLUME_LIFE) N.shift();
+        while (N.length && N[0].age > LIFE) N.shift();
         if (!N.length && !pl.head) { plumes.splice(i, 1); continue; }
       }
       const P = pl.head ? [...N, pl.head] : N;
@@ -1323,16 +1347,20 @@
         // bursts open behind the nozzle, then widens slowly; the same smoke in a wider tube is thinner
         n.r = 0.16 + n.k * (0.85 * (1 - Math.exp(-5 * n.age)) + 0.24 * n.age);
         n.d = 26 * Math.pow(0.16 / n.r, 0.75) * Math.pow(Math.max(0, 1 - n.age / PLUME_LIFE), 1.2);
+        if (pl.kind) {
+          n.r = 0.14 + n.k * (0.42 * (1 - Math.exp(-5 * n.age)) + 0.42 * n.age) * (1 + 1.1 * n.big);
+          n.d = (pl.kind === 1 ? 1.5 : 1.7) * (1 + 0.5 * n.big) * n.w * Math.min(1, n.age * 12 + 0.25) * Math.pow(0.5 / n.r, 0.8) * Math.pow(Math.max(0, 1 - n.age / LIFE), 1.4);
+        }
         if (n.tear) { n.r += 0.9 * n.tear; n.d *= 1 - 0.8 * n.tear; }      // torn open by a car: wider and much thinner
-        if (k > 0) list.push([P[k - 1], n, (n.x - camPos[0]) ** 2 + (n.y - camPos[1]) ** 2 + (n.z - camPos[2]) ** 2]);
+        if (k > 0) list.push([P[k - 1], n, pl.kind * 100, (n.x - camPos[0]) ** 2 + (n.y - camPos[1]) ** 2 + (n.z - camPos[2]) ** 2]);
       }
     }
-    list.sort((p, q) => q[2] - p[2]);       // far to near, they are blended in that order
+    list.sort((p, q) => q[3] - p[3]);       // far to near, they are blended in that order
     const from = Math.max(0, list.length - PLUME_MAX);
     plumeCount = list.length - from;
     for (let i = 0; i < plumeCount; i++) {
-      const [a, b] = list[from + i];
-      plumeData.set([a.x, a.y, a.z, a.r, b.x, b.y, b.z, b.r, a.tx, a.ty, a.tz, a.age, b.tx, b.ty, b.tz, b.age,
+      const [a, b, kind] = list[from + i];          // (the kind travels with the age)
+      plumeData.set([a.x, a.y, a.z, a.r, b.x, b.y, b.z, b.r, a.tx, a.ty, a.tz, a.age + kind, b.tx, b.ty, b.tz, b.age + kind,
         a.x - a.x0, a.y - a.y0, a.z - a.z0, a.d, b.x - b.x0, b.y - b.y0, b.z - b.z0, b.d], i * PLUME_FLOATS);
     }
     if (plumeCount) device.queue.writeBuffer(plumeBuf, 0, plumeData, 0, plumeCount * PLUME_FLOATS);
@@ -1567,25 +1595,32 @@
     const groundBG = (pipeline) => device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: groundEntries() });
     sim.groundEntries = groundEntries;
     if (rocks.bind) rocks.bind();
-    sim.bindGround = () => { terrainBG = groundBG(terrainPipeline); };
+    sim.bindGround = () => { if (terrainPipeline) terrainBG = groundBG(terrainPipeline); };
     sim.bindGround();
-    grassQ = settings.quality === 'high' ? grassFull : grassLight;
-    grassBuildBG = device.createBindGroup({
-      layout: grassQ.pipe.getBindGroupLayout(0),
-      entries: [
-        { binding: 0, resource: { buffer: uniformBuf } },
-        { binding: 3, resource: LOW.createView() },
-        { binding: 4, resource: linearClamp3 },
-        { binding: 5, resource: { buffer: heightBuf } },
-        { binding: 6, resource: { buffer: baseBuf } },
-        { binding: 7, resource: noise3Tex.createView() },
-        { binding: 8, resource: repeatSampler3 },
-        { binding: 9, resource: { buffer: trkBuf } },
-        { binding: 11, resource: { buffer: bladeBuf } },
-        { binding: 12, resource: { buffer: grassArgs } },
-        { binding: 13, resource: { buffer: laidBuf } },
-      ],
-    });
+    sim.bindGrass = () => {
+      const g = settings.quality === 'high' ? grassFull : grassLight;
+      loadGrass(g);
+      if (g.pipe) grassQ = g;                  // until then, keep the other version if there is one
+      if (!grassQ.pipe) return;
+      grassBuildBG = device.createBindGroup({
+        layout: grassQ.pipe.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: { buffer: uniformBuf } },
+          { binding: 3, resource: LOW.createView() },
+          { binding: 4, resource: linearClamp3 },
+          { binding: 5, resource: { buffer: heightBuf } },
+          { binding: 6, resource: { buffer: baseBuf } },
+          { binding: 7, resource: noise3Tex.createView() },
+          { binding: 8, resource: repeatSampler3 },
+          { binding: 9, resource: { buffer: trkBuf } },
+          { binding: 11, resource: { buffer: bladeBuf } },
+          { binding: 12, resource: { buffer: grassArgs } },
+          { binding: 13, resource: { buffer: laidBuf } },
+          { binding: 14, resource: { buffer: flowerBuf } },
+        ],
+      });
+    };
+    sim.bindGrass();
     sim.volumeBG = device.createBindGroup({
       layout: volumePipeline.getBindGroupLayout(0),
       entries: [
@@ -2125,7 +2160,7 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
     skidCount = 0; skidHead = 0;
     device.queue.submit([enc.finish()]);
     lights.length = 0;
-    scorches.length = 0; laid.length = 0;
+    scorches.length = 0; laid.length = 0; carPath.length = 0;
     if (game) game.resetRocks();
     emitters.length = 0; fires.length = 0;
     craters.length = 0;
@@ -2433,6 +2468,7 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
     laid.forEach((l, i) => { const d = Math.hypot(l.x - camPos[0], l.z - camPos[2]); if (d > fd) { fd = d; far = i; } });
     laid.splice(far, 1);
   }
+  const carPath = [], lastPath = new Map();
   function stepLaid(dt) {
     let n = 0;
     for (const l of laid) {
@@ -2441,7 +2477,26 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
       laidU.set([l.x, l.z, frontRadius(l.size, l.t), l.g], 4 + 4 * n++);
     }
     laidU[0] = n;
-    device.queue.writeBuffer(laidBuf, 0, laidU, 0, 4 + 4 * n);
+    // where the cars drive through the grass: the flowers there lose their petals
+    for (const p of carPath) p.t += dt;
+    const cars = game && game.plumeCars ? game.plumeCars() : [];
+    for (const c of cars) {
+      const sp = Math.hypot(c.vel[0], c.vel[2]), q = lastPath.get(c);
+      if (sp < 0.8 || c.pos[1] - cpuHeightAt(c.pos[0], c.pos[2]) > 1.2 || (q && Math.hypot(c.pos[0] - q[0], c.pos[2] - q[1]) < 1.1)) continue;
+      lastPath.set(c, [c.pos[0], c.pos[2]]);
+      // (at the front bumper, so the petals go before the wheels crush the flower)
+      carPath.push({ x: c.pos[0] + c.vel[0] / sp * 1.4, z: c.pos[2] + c.vel[2] / sp * 1.4, t: 0, w: Math.atan2(c.vel[2], c.vel[0]) + 8 * Math.max(2, Math.min(9, Math.round(sp / 2.5))) });
+      if (carPath.length > PATH_MAX) carPath.shift();
+    }
+    laidU[1] = carPath.length;
+    carPath.forEach((p, i) => laidU.set([p.x, p.z, p.t, p.w], PATH_AT + 8 + i * 4));
+    if (cars[0]) {
+      const c = cars[0].pos;
+      laidU.copyWithin(PATH_AT + 4, PATH_AT, PATH_AT + 3);
+      laidU.set([c[0], c[1], c[2], game.countPetals() && dt > 0 ? 1 : 0], PATH_AT);
+      laidU[PATH_AT + 7] = dt;
+    }
+    device.queue.writeBuffer(laidBuf, 0, laidU, 0, PATH_AT + 8 + carPath.length * 4);
   }
   function stepShocks(dt) {
     stepLaid(dt);
@@ -2698,8 +2753,9 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
     sunView(sunNow, sunAt);
     stampPrints(cp);
     stepWaves(cp, dt);
-    if (!SKIP.grass) {
+    if (!SKIP.grass && grassBuildBG) {
       device.queue.writeBuffer(grassArgs, 0, grassArgsInit);
+      device.queue.writeBuffer(grassArgs, 32, flowerArgsInit);
       cp.setPipeline(grassQ.pipe);
       cp.setBindGroup(0, grassBuildBG);
       cp.dispatchWorkgroups(grassQ.n / 16, grassQ.n / 16);
@@ -2786,11 +2842,15 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
       window.__terrainTris = terrainRuns.reduce((a, r) => a + r[1], 0) / 3;
     }
     if (!SKIP.rocks) { rocks.prepare(game ? game.rocks(camPos) : []); rocks.drawShadows(main); }
-    if (!SKIP.grass) {
+    if (!SKIP.grass && grassBuildBG) {
       main.setPipeline(grassDrawPipeline);
       main.setBindGroup(0, grassDrawBG);
       main.setBindGroup(1, grassSunBG);
       main.drawIndirect(grassArgs, 0);
+      main.setPipeline(flowerPipeline);
+      main.setBindGroup(0, flowerBG);
+      main.setBindGroup(1, flowerSunBG);
+      main.drawIndirect(grassArgs, 32);
     }
     if (skidCount) {
       main.setPipeline(skidPipeline);
@@ -2899,6 +2959,8 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
       craterReadPending = true;
       readback = true;
     }
+    const petalRead = !petals.pending && game && grassBuildBG && game.countPetals();
+    if (petalRead) enc.copyBufferToBuffer(grassArgs, 16, petalBuf, 0, 4);
     let profRead = false;
     if (PROFILE && !prof.pending && prof.n) {
       enc.resolveQuerySet(prof.qs, 0, prof.n * 2, prof.resolve, 0);
@@ -2908,6 +2970,15 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
     }
     device.queue.submit([enc.finish()]);
     if (doEmpty) readEmptyCheck();
+    if (petalRead) {
+      petals.pending = true;
+      petalBuf.mapAsync(GPUMapMode.READ).then(() => {
+        const n = new Uint32Array(petalBuf.getMappedRange())[0];
+        petalBuf.unmap();
+        if (n > petals.total) game.addPetals(n - petals.total);
+        petals.total = n; petals.pending = false;
+      }).catch(() => { /* device lost */ });
+    }
     if (!dyn.pending) {
       // Time from submit to completion ~ GPU cost of this frame (plus any backlog, which also means "too slow")
       dyn.pending = true;
@@ -3309,5 +3380,9 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
 
   cam.dist = 85; cam.pitch = 0.22; cam.target = [0, 8, 0];
   updateCamera(0);
+  terrainPipeline = await groundReady;
+  terrainSunBG = sunBG(terrainPipeline);
+  sim.bindGround();
+  last = performance.now();
   requestAnimationFrame(frame);
 })();

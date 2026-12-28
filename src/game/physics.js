@@ -7,7 +7,7 @@ import { BOX_C, addDent } from './damage.js';
 import { down, rumble, touch } from './input.js';
 import { resetUpright } from './flow.js';
 import { shedAt, wreckCar } from './wreck.js';
-import { airTrim, landJump } from './air.js';
+import { airKick, landJump } from './air.js';
 import { metalCrunch } from './crash-sound.js';
 import { impactMark } from './tires.js';
 import { hitRocks, rockBump } from './rocks.js';
@@ -86,10 +86,15 @@ export function physicsStep(h) {
     const tireH = (x, z) => Math.max(rockBump(x, z), (api.heightAt(x, z) * 2 + api.heightAt(x + FP, z) + api.heightAt(x - FP, z)
       + api.heightAt(x, z + FP) + api.heightAt(x, z - FP) + api.heightAt(x + FD, z + FD) + api.heightAt(x - FD, z + FD)
       + api.heightAt(x + FD, z - FD) + api.heightAt(x - FD, z - FD)) / 10);
-    let t = (hp[1] - tireH(hp[0], hp[2])) / up[1];
-    for (let k = 0; k < 2; k++) {
+    // On steep ground, step by the distance to the slope: stepping by the height alone stops converging once
+    // both the slope and the car pass 45 degrees, and the wheels would lose the ground
+    let inv = 1 / up[1], steps = 2;
+    const gn = groundNormal(hp[0] - up[0] * REST, hp[2] - up[2] * REST);
+    if (gn[1] < 0.85) { inv = gn[1] / Math.max(0.3, dot(up, gn)); steps = 4; }
+    let t = (hp[1] - tireH(hp[0], hp[2])) * inv;
+    for (let k = 0; k < steps; k++) {
       const p = sub(hp, scale(up, t));
-      t += (p[1] - tireH(p[0], p[2])) / up[1];
+      t += (p[1] - tireH(p[0], p[2])) * inv;
     }
     const prev = w.len;
     if (t > REST + WHEEL_R) { w.len = Math.min(REST, prev + 3 * h); continue; }
@@ -114,7 +119,22 @@ export function physicsStep(h) {
 
   // --- Tire forces
   const mw = MASS / 4;
-  const downforce = contacts ? 0.9 * speed * speed : 0;
+  // First gear, low range: crawling up something steep, the car is pressed onto the slope, bites harder, and its
+  // nose follows the slope. Only with the throttle held, on the ground, and gone by about 50 km/h: ramps and
+  // jumps are not affected
+  let crawl = 0;
+  car.climbT = car.grounded ? 0.3 : Math.max(0, (car.climbT || 0) - h);
+  if (gas && car.climbT > 0 && !car.wheelsOff && !car.dead && speed < 14 && up[1] > 0.2 && vf > -3) {
+    const at = (d) => api.heightAt(car.pos[0] + fwd[0] * d, car.pos[2] + fwd[2] * d);
+    const run = Math.max(0.3, fl), slope = Math.atan2(at(1.5) - at(-0.9), 2.4 * run);
+    crawl = sstepJ(0.38, 0.7, slope) * (1 - sstepJ(8, 14, speed));          // from about 22 to 40 degrees
+    if (crawl > 0) {
+      const right = norm(cross(up, fwd)), rel = clamp(slope - Math.asin(clamp(fwd[1], -1, 1)), -0.6, 0.6);
+      torque = add(torque, scale(right, (-rel * 45 - dot(car.angVel, right) * 9) * crawl * INERTIA[0]));
+      if (!contacts) applyAt(scale(up, -crawl * MASS * 9.81 * 0.9), [0, 0, 0]);
+    }
+  }
+  const downforce = contacts ? 0.9 * speed * speed + crawl * MASS * 9.81 * 0.9 : 0;
   // Holding the wheel near full lock at speed slowly breaks the rear loose into a drift (more with
   // the throttle); letting the wheel come back restores grip. Past ~40 deg of slide the rear grips
   // up again so the drift holds instead of spinning out.
@@ -141,7 +161,8 @@ export function physicsStep(h) {
       w.spin += w.spinRate * h;
       continue;
     }
-    const N = w.load + downforce / 4;
+    // (low range keeps biting even when the nose or the tail takes some of the weight off the wheels)
+    const N = Math.max(w.load + downforce / 4, crawl * MASS * 9.81 / 4 * 1.1);
     applyAt(scale(up, w.load), w.r);
 
     let dir = fwd;
@@ -172,7 +193,7 @@ export function physicsStep(h) {
     else Fl = stop(vlong, Math.abs(vlong) < 0.5 ? MU * N : 250 + Math.abs(vlong) * 6);   // rolling resistance / hold
     let Fs = -vlat * mw / h * 0.85;
     // Friction ellipse
-    const lonMu = engine && !car.braking ? MU * (1.2 + 0.9 * clamp(1 - Math.abs(vlong) / 22, 0, 1)) : MU;   // launch traction
+    const lonMu = (engine && !car.braking ? MU * (1.2 + 0.9 * clamp(1 - Math.abs(vlong) / 22, 0, 1)) : MU) * (1 + 0.6 * crawl);   // launch traction
     // Friction ellipse, cornering first: side grip is kept and the drive force gives way (down to 35%),
     // so throttle in a turn doesn't break the rear loose. The handbrake keeps the plain ellipse.
     if (hand || (!w.front && dr > 0.3)) {        // sliding rear: drive can push it round
@@ -252,7 +273,7 @@ export function physicsStep(h) {
     car.vel = sub(car.vel, scale(up, vUp * (1 - Math.exp(-(STAB * 0.2) * h))));
   }
 
-  airTrim(h, contacts, fwd);
+  airKick(h, contacts, fwd);
   // Otherwise the car follows pure ballistics once airborne (gravity, drag, its own spin)
   car.angVel = scale(car.angVel, Math.exp(-(contacts ? 1.2 : 0.12) * h));
 
@@ -289,7 +310,8 @@ export function physicsStep(h) {
     if (vn >= 0) continue;
     const rn = cross(r, n);
     const k = 1 / MASS + dot(n, cross(invI(rn), r));
-    const j = -(1 + 0.2) * vn / k;
+    const skid = floorPt && crawl > 0;        // climbing: the bumper slides up the slope instead of digging in or bouncing
+    const j = -(skid ? 1 : 1.2) * vn / k;
     if (!SIM_AI && -vn > 3.5 && shell && (car.dentCooldown || 0) <= 0) {   // body points only, not bump stops (the rival is invincible)
       // impact on the body (roof landing, nose-dive, rollover): crumple it and take damage
       const hit = -vn - 3.5;
@@ -308,7 +330,7 @@ export function physicsStep(h) {
     let J = scale(n, j);
     const vt = sub(vp, scale(n, vn));
     const vtl = len(vt);
-    if (vtl > 1e-3) J = sub(J, scale(vt, Math.min(vtl / k, 0.55 * j) / vtl));
+    if (vtl > 1e-3) J = sub(J, scale(vt, Math.min(vtl / k, (skid ? 0.04 : 0.55) * j) / vtl));
     car.vel = add(car.vel, scale(J, 1 / MASS));
     car.angVel = add(car.angVel, invI(cross(r, J)));
   }
@@ -371,7 +393,7 @@ export function physicsStep(h) {
   }
 
   // Stuck on the roof or side: flip back automatically
-  if (car.grounded && up[1] < 0.35 && speed < 7 && !car.dead) {
+  if (car.grounded && up[1] < 0.35 && contacts < 3 && speed < 7 && !car.dead) {
     car.flippedTime += h;
     if (car.flippedTime > 0.7) resetUpright();
   } else {

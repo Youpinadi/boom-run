@@ -1,4 +1,4 @@
-// Flight: air trim, trick scoring. Tricks come from the shape of what the car takes off from, nothing else turns it.
+// Flight and trick scoring. Tricks come from the shape of what the car takes off from and from the keys held right at takeoff.
 import { api } from './api.js';
 import { COM_Y } from './config.js';
 import { TAU, add, dot, norm, qRot, scale, sub } from './math.js';
@@ -10,6 +10,7 @@ import { groundNormal } from './physics.js';
 import { blowOff, engine } from './engine-sound.js';
 import { setSpeedFx } from './boost.js';
 import { breakMeter, jumpMeter } from './hud.js';
+import { timeK } from './camera.js';
 
 // Full turns made since takeoff (to name the tricks), each kind counted a little before it is quite complete.
 // The multiplier follows the rotation continuously and never goes below 1: it climbs from x1 to x2 over
@@ -33,12 +34,17 @@ export function countTurns(a, landed) {
 }
 
 // Style multipliers of a jump, on top of the turns: flying through fire (+1 per second in the flames) and
-// animals caught in the shot during the slow motion (+0.5 each). Each goes up to x3.
+// animals caught in the shot (+0.5 each) and flying petals passed through (+0.1 each) during the slow motion.
+// Each goes up to x3.
 export function styleOf(a) {
   const animals = a.filmedPets ? a.filmedPets.size : 0;
   const fire = Math.round(Math.min(3, 1 + (a.fire || 0)) * 10) / 10, pet = Math.min(3, 1 + 0.5 * animals);
-  return { fire, pet, animals, k: fire * pet };
+  const petals = a.petals || 0, petal = Math.min(3, 1 + 0.1 * petals);
+  return { fire, pet, animals, petal, petals, k: fire * pet * petal };
 }
+// The petals are counted on the graphics card (they only exist there), a few frames late
+export const countPetals = () => !!car.air && car.air.landing === undefined && !car.grounded && timeK < 0.7;
+export function addPetals(n) { if (car.air) car.air.petals = (car.air.petals || 0) + n; }
 
 // seconds until the wheels reach the ground along the flight path (hills and landing slopes included)
 export function flightLeft(max) {
@@ -47,29 +53,20 @@ export function flightLeft(max) {
   }
   return max;
 }
-// Trimming the car in flight, very gently, to line up the landing: up / down tips the nose down / up,
-// left / right rolls it to that side. It is a slow turn that stops on release, not
-// a spin that builds up. A key already held at takeoff does nothing until pressed again, so keeping your
-// foot down over a jump doesn't dip the nose.
-const TRIM = 0.42;   // rad/s (24 degrees per second)
-export function airTrim(h, contacts, fwd) {
+// The only say the player has over a jump, right at its start: down = backflip, left / right = barrel roll to
+// that side. The spin builds up for as long as the key is held during that short window: how long you hold it
+// decides how far the car turns. After that nothing steers the car any more, its own inertia does the rest.
+// (Up does nothing: it is the gas pedal.)
+const KICK_T = 0.4, KICK_MAX = 4.6, KICK_MIN_AIR = 0.75;   // window (s), full spin (rad/s), shortest flight that allows it (s)
+export function airKick(h, contacts, fwd) {
   const a = car.air;
-  if (!a || SIM_AI || contacts || car.dead || a.landing !== undefined || state.mode !== 'playing') return;
-  const want = { p: (down('arrowup', 'w', 'z') ? 1 : 0) - (down('arrowdown', 's') ? 1 : 0) || touch.pitch || 0,
-    s: (down('arrowright', 'd') ? 1 : 0) - (down('arrowleft', 'a', 'q') ? 1 : 0) || touch.steer };
-  if (!a.trim) a.trim = { held: { p: Math.sign(want.p), s: Math.sign(want.s) }, w: [0, 0] };
-  const { held, w } = a.trim;
-  for (const k of ['p', 's']) {
-    if (held[k] && Math.sign(want[k]) !== held[k]) held[k] = 0;
-    if (held[k]) want[k] = 0;
-  }
-  const goal = [want.p * TRIM, want.s * TRIM], e = 1 - Math.exp(-7 * h);
-  const axes = [qRot(car.q, [1, 0, 0]), fwd];
-  for (let i = 0; i < 2; i++) {
-    const d = (goal[i] - w[i]) * e;
-    w[i] += d;
-    if (d) car.angVel = add(car.angVel, scale(axes[i], d));
-  }
+  if (!a || a.t >= KICK_T || !a.arc || SIM_AI || contacts || car.dead || a.landing !== undefined || state.mode !== 'playing') return;
+  if (a.kick === undefined) a.kick = flightLeft(2) > KICK_MIN_AIR;   // not on the small hops of rough ground
+  if (!a.kick) return;
+  const back = down('arrowdown', 's') ? 1 : Math.max(0, -(touch.pitch || 0));
+  const side = (down('arrowright', 'd') ? 1 : 0) - (down('arrowleft', 'a', 'q') ? 1 : 0) || touch.steer || 0;
+  const w = KICK_MAX / (KICK_T - 0.05) * h / Math.max(1, Math.hypot(back, side));   // both at once: one turn on the diagonal
+  car.angVel = add(car.angVel, add(scale(qRot(car.q, [1, 0, 0]), -back * w), scale(fwd, side * w)));
 }
 
 const LAND_YAW = Math.cos(20 * Math.PI / 180), LAND_TILT = Math.cos(35 * Math.PI / 180);
@@ -102,6 +99,7 @@ export function landJump(upright, fourWheels) {
   } else parts.push(a.t > 1.6 ? 'BIG AIR' : 'AIR');
   if (style.fire > 1) parts.push(`FIRE ×${style.fire.toFixed(1)}`);
   if (style.animals) parts.push(`${style.animals} ANIMAL${style.animals > 1 ? 'S' : ''} ×${style.pet.toFixed(1)}`);
+  if (style.petals) parts.push(`${style.petals} PETAL${style.petals > 1 ? 'S' : ''} ×${style.petal.toFixed(1)}`);
   // Smooth landing: roughly facing the way you're going and roughly level when the first wheels touch, back on
   // the wheels right after, and the body never hits. Nothing straightens the car for you in the air, so the
   // limits are generous

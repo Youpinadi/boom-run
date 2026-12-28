@@ -3,6 +3,7 @@ import { api } from './api.js';
 import { rand } from './math.js';
 import { ROAD_HW, roadSD } from './world.js';
 import { car, state, wheels } from './state.js';
+import { down } from './input.js';
 
 // Crash impact marks: a gouge in the soil (or a scuffed, chipped patch on asphalt) where the body hits,
 // dragged a little along the direction of travel, plus a puff of dust and debris
@@ -23,11 +24,40 @@ export function impactMark(p, vp, hit) {
     api.spawnDust(p[0], g + 0.2, p[2], (Math.random() - 0.5) * 4 + dx * hv * 0.3, 1 + Math.random() * 2.5, (Math.random() - 0.5) * 4 + dz * hv * 0.3, 0.6 + Math.random() * 0.8);
 }
 
+// Volumetric smoke behind the tires: pale rubber smoke on the asphalt (slides, hard launches, boost), dust the
+// colour of the ground off it. Each wheel lays its own trail (see startPlume), stronger or weaker as it goes.
+function tireSmoke(w, dt, sp, onRoad) {
+  let want = 0;
+  if (w && w.contact && w.cp && !(w.wet > 0) && !car.dead) {
+    const slide = Math.abs(w.vlat || 0), slip = w.locked ? Math.min(1, Math.abs(w.vlong || 0) / 12) : Math.min(1, Math.max(0, slide - 1.8) / 5);
+    const gas = down('arrowup', 'w', 'z');
+    if (!w.front) want = onRoad ? Math.max(gas && sp > 0.8 ? 0.7 * Math.max(0, 1 - sp / 11) : 0, car.boosting && sp > 3 ? 0.9 : 0)
+      : (car.boosting ? 1 : 0.75) * Math.min(1, Math.max(0, sp - 4) / 16);
+    want = Math.max(want, slip * (w.front ? 0.6 : 1));
+  }
+  w.smoke = (w.smoke || 0) + (want - (w.smoke || 0)) * (1 - Math.exp(-(want > (w.smoke || 0) ? 14 : 6) * dt));
+  const p = w.cp, q = w.smokeAt;
+  if (!w.contact || !p || w.smoke < 0.05) { w.plume = null; w.smokeAt = null; return; }
+  const a = [p[0], p[1] + 0.12, p[2]], kind = onRoad ? 1 : 2;
+  if (!w.plume || w.plume.kind !== kind || !q || Math.hypot(a[0] - q[0], a[2] - q[2]) > 6) w.plume = api.startPlume(kind);
+  else if (dt > 0) {
+    w.plume.w = w.smoke;
+    w.big = (w.big || 0) + ((car.boosting && !w.front ? 1 : 0) - (w.big || 0)) * (1 - Math.exp(-6 * dt));   // the turbo makes it a lot bigger
+    w.plume.big = w.big;
+    // thrown back and a little outward by the tread, while following the car somewhat
+    const out = (w.left ? 1 : -1) * 0.5, f = car.heading;
+    w.plume.v = [car.vel[0] * 0.22 + f[2] * out, 0.5, car.vel[2] * 0.22 - f[0] * out];
+    api.feedPlume(w.plume, q, a, f, dt);
+  }
+  w.smokeAt = a;
+}
+
 export let slipAmount = 0;
 export function tireEffects(dt) {
   slipAmount = 0;
   const hw = 0.12;                                   // half tire width (m)
   for (const w of wheels) {
+    tireSmoke(w, dt, Math.hypot(car.vel[0], car.vel[2]), w.cp && Math.abs(roadSD(w.cp[0], w.cp[2])) < ROAD_HW + 0.2);
     if (!w.contact || !w.cp) { w.lastRut = null; w.mark = null; w.lastPrint = null; continue; }
     const p = w.cp;
     const sp = Math.hypot(car.vel[0], car.vel[2]);
@@ -116,9 +146,6 @@ export function tireEffects(dt) {
     const b0 = corner(p, 1), b1 = corner(p, -1);
     if (dl < 6) api.addSkid(a0, a1, b0, b1, w.mark.a, k);
     w.mark = { p: p.slice(), l: b0, r: b1, a: k };
-    if (Math.random() < (onRoad ? 0.25 : 0.55) * k) {   // tire smoke on asphalt is lighter
-      api.spawnDust(p[0], p[1] + 0.3, p[2], car.vel[0] * 0.15 + rand(-1, 1), rand(0.5, 1.8), car.vel[2] * 0.15 + rand(-1, 1), rand(0.6, 1.3));
-    }
   }
 }
 

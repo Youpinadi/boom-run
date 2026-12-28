@@ -40,14 +40,14 @@ window.createRockRenderer = function ({ device, hdrFormat, depthFormat, uniformB
 
     const module = device.createShaderModule({ code: window.SHADERS.rocks, label: 'rocks' });
     const depth = (write) => ({ format: depthFormat, depthWriteEnabled: write, depthCompare: write ? 'less' : 'less-equal' });
-    const pipeline = device.createRenderPipeline({
+    const pipeline = await device.createRenderPipelineAsync({
       layout: 'auto',
       vertex: { module, entryPoint: 'vs', buffers: [{ arrayStride: 16, attributes: [
         { shaderLocation: 0, offset: 0, format: 'snorm16x4' }, { shaderLocation: 1, offset: 8, format: 'snorm8x4' }, { shaderLocation: 2, offset: 12, format: 'unorm16x2' }] }] },
       fragment: { module, entryPoint: 'fs', targets: [{ format: hdrFormat }] },
       primitive: { cullMode: 'none' }, depthStencil: depth(true),
     });
-    const shadowPipeline = device.createRenderPipeline({
+    const shadowPipeline = await device.createRenderPipelineAsync({
       layout: 'auto',
       vertex: { module, entryPoint: 'vsShadow' },
       fragment: { module, entryPoint: 'fsShadow', targets: [{ format: hdrFormat, blend: {

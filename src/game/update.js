@@ -13,7 +13,6 @@ import { physicsStep } from './physics.js';
 import { roofClunk, updateEngine } from './engine-sound.js';
 import { scrapeChatter, whistle } from './crash-sound.js';
 import { boostFx } from './boost.js';
-import { updateWeeds } from './weeds.js';
 import { updateRocks } from './rocks.js';
 import { checkPads } from './pads.js';
 import { updateAI } from './rival.js';
@@ -40,7 +39,6 @@ export function update(dt) {
   bodyScrapeMarks();
   runDetach(dt);
   updateLoose(dt);
-  updateWeeds(dt);
 
   // Two-wheel stunt scoring (short wobbles where a wheel taps down are forgiven)
   if (car.sideWheels) {

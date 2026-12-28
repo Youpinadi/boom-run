@@ -8,8 +8,7 @@ import {
 } from './damage.js';
 import { HATCH, TUBES, bodyMatrix, podMatrix, tubeAge } from './missiles.js';
 import { loose, setLastUnderbody } from './wreck.js';
-import { EXH_X, EXH_Y, EXH_Z, drawTrails, speedFx } from './boost.js';
-import { drawWeeds } from './weeds.js';
+import { EXH_X, EXH_Y, EXH_Z, /* drawTrails, */ speedFx } from './boost.js';
 import { aiCar, drawAI, rivalOn } from './rival.js';
 import { drawPets, petUniforms } from './animals.js';
 import { drawLoops } from './loops.js';
@@ -286,7 +285,7 @@ export function instances() {
     setLastUnderbody(ub);
     ub.forEach((d, i) => { if (d.keep || !(car.wheelsOff || (car.ubOff && car.ubOff.has(i)))) draws.push(d); });
   }
-  drawTrails(draws);
+  // drawTrails(draws);   // blue light trails of the turbo: off for now, the tire smoke gets bigger instead
   if (car.boosting && !car.dead) {
     const flick = 0.7 + Math.random() * 0.6;
     // a blue flame out of each tip
@@ -321,7 +320,6 @@ export function instances() {
     }
   }
 
-  drawWeeds(draws);
   // Falling bombs (last second before impact)
   for (const b of state.bombs) {
     const remaining = b.fuse - b.t;

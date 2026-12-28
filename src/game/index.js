@@ -1,5 +1,6 @@
 // Entry point: builds the object the engine talks to.
 import { api } from './api.js';
+import { addPetals, countPetals } from './air.js';
 import { desertAt, roadDX, roadSD, roadX } from './world.js';
 import { rampInfo } from './ramps.js';
 import { AIN, HULL, car, state, wheels } from './state.js';
@@ -8,7 +9,6 @@ import { dentFromWorld, dents } from './damage.js';
 import { placeCar, start } from './flow.js';
 import { wreckCar } from './wreck.js';
 import { speedFx } from './boost.js';
-import { weeds } from './weeds.js';
 import { pads } from './pads.js';
 import { ai, aiCar, aiWheels, rivalActive } from './rival.js';
 import { PET_MAX, petBlast, pets } from './animals.js';
@@ -24,7 +24,7 @@ export function createGame() {
 
   // No start screen: drop straight into the game once the engine is set up
   setTimeout(start, 0);
-  window.__boomCar = { shot: () => cine && cine.shot, pads: () => pads, roadSD, loopAt, pets, petBlast, rampInfo, ai, aiCar, aiWheels, AIN, car, wheels, HULL, state, dents, dentFromWorld, api, placeCar, instances: () => instances(), desertAt, weeds, wreckCar, rocks: rocksDebug };   // debug handle (console inspection)
+  window.__boomCar = { shot: () => cine && cine.shot, pads: () => pads, roadSD, loopAt, pets, petBlast, rampInfo, ai, aiCar, aiWheels, AIN, car, wheels, HULL, state, dents, dentFromWorld, api, placeCar, instances: () => instances(), desertAt, wreckCar, rocks: rocksDebug };   // debug handle (console inspection)
 
   return {
     update,
@@ -40,6 +40,7 @@ export function createGame() {
     },
     // cars that push the missiles' smoke around
     plumeCars: () => (state.mode !== 'playing' ? [] : rivalActive() ? [car, aiCar] : [car]),
+    countPetals, addPetals,
     rocks: rockList, blastRocks, resetRocks,
     zoom,
     instances,

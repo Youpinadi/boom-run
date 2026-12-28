@@ -301,7 +301,7 @@ fn biome(xz: vec2f) -> vec4f {
   let road = smoothstep(ROAD_HW + 2.0, ROAD_HW + 14.0, abs(roadSD(xz)));
   return acc / ws * mix(0.35, 1.0, road);
 }
-// Desert (0..1): red clay, salt flats and sand drifts. No puddles, no grass, a few tumbleweeds.
+// Desert (0..1): red clay, salt flats and sand drifts. No puddles, no grass.
 fn sandAt(xz: vec2f) -> f32 { return smoothstep(0.48, 0.72, fbm(xz * 0.018 + vec2f(40.0, 2.0), 4)); }
 fn desertAt(xz: vec2f) -> f32 {
   let bm = biome(xz);
@@ -702,7 +702,7 @@ fn baseHeightRaw(xz: vec2f, far: bool) -> f32 {
   // Big rolling hills (~250 m) and medium undulations (~60 m) everywhere: no flat plain, no special origin
   let xo = xz + TOFF;
   var h = (fbm(xo * 0.0042 + vec2f(3.1, 7.7), 4) - 0.5) * 36.0;
-  h += (fbm(xo * 0.017 + vec2f(9.0, 1.0), 3) - 0.5) * 7.0;
+  h += (fbm(xo * 0.017 + vec2f(9.0, 1.0), 3) - 0.5) * 5.0;
   // Ridged mountain ranges in some regions (the road goes around them). Broad and smooth enough for the car to
   // climb: a higher frequency, more octaves or more height quickly turns them into walls
   let region = smoothstep(0.55, 0.75, fbm(xo * 0.0006 + vec2f(41.0, 13.0), 3)) * smoothstep(30.0, 160.0, rd);
@@ -714,7 +714,7 @@ fn baseHeightRaw(xz: vec2f, far: bool) -> f32 {
   h *= mix(0.45, 1.0, smoothstep(20.0, 80.0, length(xz)));
   if (!far) {
     // Bumps and ruts you feel in the suspension (only in the fine near grid)
-    h += ((gnoise(xz * 0.16 + vec2f(2.0, 5.0)) - 0.5) * 0.8 + (gnoise(xz * 0.55 + vec2f(7.0, 3.0)) - 0.5) * 0.12)
+    h += ((gnoise(xz * 0.16 + vec2f(2.0, 5.0)) - 0.5) * 0.42 + (gnoise(xz * 0.55 + vec2f(7.0, 3.0)) - 0.5) * 0.06)
          * smoothstep(ROAD_HW + 0.3, ROAD_HW + 4.0, rd);
   }
   // The road: flat across, following its smooth profile; cuts and embankments blend back into the land
@@ -2531,7 +2531,23 @@ fn pebbles(xz: vec2f, cellSize: f32) -> f32 {
 const GRASS_N = 1536u;         // grid cells per side (~70 m radius; thinned with distance)
 const GRASS_SP = 0.092;        // cell size (m): ~2x the blades per square metre
 const GRASS_MAX = 240000u;
-struct Blade { a: vec4f, b: vec4f, c: vec4f, d: vec4f };   // a: root.xyz, height; b: facing angle, lushness, sun, width; c: burn, flatten, rnd, clump hash; d.xy: laid down by blasts (direction x amount)
+const FLOWER_MAX = 16384u;
+const TORN = 2u;               // petals seen flying off each flower
+struct Blade { a: vec4f, b: vec4f, c: vec4f, d: vec4f };   // a: root.xyz, height; b: facing angle, lushness, sun, width; c: burn, flatten, rnd, clump hash; d.xy: laid down by blasts (direction x amount), z: flower kind (0 none), w: seconds since its petals were torn off (-1: still there)
+fn petalsOf(kind: f32) -> u32 { return array<u32, 4>(4u, 10u, 5u, 5u)[u32(clamp(kind - 0.5, 0.0, 3.0))]; }   // poppy, daisy, buttercup, violet
+// A petal torn off a flower: thrown out and up, soon slowed by the air, then drifting down on the wind in a
+// flutter. dir: which way, its length how hard (0..1). Returns the offset from the flower's root; y <= 0: landed
+fn petalAt(r1: f32, id: u32, age: f32, hgt: f32, dir: vec2f, wind: vec2f) -> vec3f {
+  let a1 = fract(r1 * 100.01 + f32(id) * 0.381); let a2 = fract(r1 * 327.43 + f32(id) * 0.713); let a3 = fract(r1 * 1810.07 + f32(id) * 0.547);
+  let k = length(dir);
+  let go = 1.0 - exp(-age * 1.7);
+  let t = (a1 - 0.5) * 1.7;
+  let od = dir / max(k, 1e-4);
+  let out = vec2f(od.x * cos(t) - od.y * sin(t), od.x * sin(t) + od.y * cos(t)) * (2.0 + 5.5 * a2) * k * go;
+  let sway = vec2f(sin(age * 3.1 + a1 * 40.0), cos(age * 2.7 + a2 * 40.0)) * 0.22 * go;
+  let xz = out + sway + wind * 0.35 * age;
+  return vec3f(xz.x, hgt * 0.8 + (1.6 + 3.2 * a3) * k * go - (0.75 + 0.5 * a3) * age, xz.y);
+}
 `;
   const grassBuild = COMMON + LIGHTING + HEIGHT + CLOUDS + TRACK + GRASS + SMOKE_SHADOW + PADS + /* wgsl */ `
 @group(0) @binding(0) var<uniform> G: Globals;
@@ -2539,12 +2555,16 @@ struct Blade { a: vec4f, b: vec4f, c: vec4f, d: vec4f };   // a: root.xyz, heigh
 @group(0) @binding(8) var rsamp: sampler;
 @group(0) @binding(9) var<storage, read> T: array<f32>;
 @group(0) @binding(11) var<storage, read_write> blades: array<Blade>;
-@group(0) @binding(12) var<storage, read_write> args: array<atomic<u32>, 4>;
+@group(0) @binding(12) var<storage, read_write> args: array<atomic<u32>, 12>;    // draw arguments, then [4]: petals flown through (keeps adding up), [8..11]: arguments of the flower heads
+@group(0) @binding(14) var<storage, read_write> flowers: array<u32>;
 // Blasts that laid the grass down for good: centre xz, how far the front has got, strength. info.x = count
-struct Laid { info: vec4f, b: array<vec4f, 48> };
+// path: where the cars have driven, oldest first: xz, seconds ago, direction (radians) + 8 x how hard (0..9). info.y = count
+// car, prev: the car now (w: 1 = count the petals it flies through) and at the previous frame (w: seconds in between)
+struct Laid { info: vec4f, b: array<vec4f, 48>, car: vec4f, prev: vec4f, path: array<vec4f, 192> };
 @group(0) @binding(13) var<uniform> laid: Laid;
-fn laidAt(xz: vec2f, rnd: f32) -> vec2f {
+fn laidAt(xz: vec2f, rnd: f32) -> vec3f {
   var o = vec2f(0.0);
+  var past = -1.0;
   for (var i = 0; i < i32(laid.info.x); i++) {
     let b = laid.b[i];
     let d = xz - b.xy;
@@ -2552,9 +2572,10 @@ fn laidAt(xz: vec2f, rnd: f32) -> vec2f {
     // flat all round the blast, then more and more blades still standing further out
     let k = (1.0 - smoothstep(24.0, 46.0, r / b.w + (rnd - 0.5) * 14.0)) * (1.0 - smoothstep(62.0, 80.0, r + (rnd - 0.5) * 12.0)) * smoothstep(-3.0, 1.0, b.z - r);
     if (k <= 0.0) { continue; }
+    if (k > 0.25 && past < 0.0) { past = b.z - r; }           // (the first blast takes the petals)
     o = mix(o, d / max(r, 0.1) * max(k, length(o)), k);     // the latest blast decides the direction
   }
-  return o;
+  return vec3f(o, past);
 }
 // Tufts: every blade belongs to the nearest of a set of jittered points (Voronoi), and shares part of its
 // direction, height and tint with the rest of its tuft. Returns the tuft's centre and hash
@@ -2640,9 +2661,48 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   let width = 0.042 / sqrt(keep) * (0.8 + 0.4 * r1);
   hgt = mix(hgt, max(hgt, 0.45 + 0.5 * r5) + max(wd, 0.0), reed);   // reeds poke well above the water
   hgt *= 1.0 - smoothstep(R - 14.0, R - 1.0, dc);   // grow in smoothly at the edge instead of popping
+  // A few flowers, in loose patches of one kind: red poppies, white daisies, yellow or violet ones
+  var flower = 0.0;
+  if (hgt > 0.16 && gc.y > 0.12 && burn < 0.1
+      && hashI(ci + vec2i(613, 29)) < 0.085 * smoothstep(0.48, 0.7, gnoise(xz * 0.055 + vec2f(37.0, 5.0)))
+         * mix(0.08, 1.0, smoothstep(0.4, 0.68, gnoise(xz * 0.016 + vec2f(3.0, 81.0))))) {     // here a scattered few, there a dense patch
+    let wob = vec2f(gnoise(xz * 0.2), gnoise(xz * 0.2 + vec2f(7.0, 7.0)));
+    flower = 1.0 + floor(hashI(vec2i(floor(xz / 13.0 + wob)) + vec2i(71, 907)) * 3.999);
+  }
+  var laidB = laidAt(xz, r5);
+  if (flower > 0.0) {
+    var dir = laidB.xy / max(length(laidB.xy), 1e-4);
+    if (laidB.z >= 0.0) { laidB.z /= 95.0; }                  // (SHOCK_SPEED)
+    else {
+      // a car driving through takes the petals too
+      for (var i = 0; i < i32(laid.info.y); i++) {
+        let q = laid.path[i];
+        let d = xz - q.xy;
+        if (dot(d, d) > 1.3) { continue; }
+        let k = floor((q.w + 4.0) / 8.0);
+        let a = q.w - k * 8.0;
+        dir = normalize(vec2f(cos(a), sin(a)) + d * 0.7) * k / 9.0;
+        laidB.z = q.z;
+        laidB.x = dir.x * 0.009; laidB.y = dir.y * 0.009;    // too small to lay the blade down
+        break;
+      }
+      if (laidB.z < 0.0 && flat > 0.35) { laidB.z = 100.0; }   // driven over long ago
+    }
+    if (laidB.z >= 0.0 && laidB.z < 9.0 && laid.car.w > 0.0) {
+      for (var id = 0u; id < TORN; id++) {
+        let now = petalAt(r1, id, laidB.z, hgt, dir, G.wind.xz);
+        let old = petalAt(r1, id, max(laidB.z - laid.prev.w, 0.0), hgt, dir, G.wind.xz);
+        if (now.y > 0.0 && length(p + now - laid.car.xyz) < 1.7 && length(p + old - laid.prev.xyz) >= 1.7) { atomicAdd(&args[4], 1u); }
+      }
+    }
+  }
   let idx = atomicAdd(&args[1], 1u);
   if (idx >= GRASS_MAX) { return; }
-  blades[idx] = Blade(vec4f(p, hgt), vec4f(fract(tuft.z * 3.7 + (r2 - 0.5) * 0.75 + 1.0) * 6.2831853, gc.y, cloudShadow(p) * skyCloudShadow(p), width), vec4f(burn, flat, r1, tuft.z), vec4f(laidAt(xz, r5), 0.0, 0.0));
+  blades[idx] = Blade(vec4f(p, hgt), vec4f(fract(tuft.z * 3.7 + (r2 - 0.5) * 0.75 + 1.0) * 6.2831853, gc.y, cloudShadow(p) * skyCloudShadow(p), width), vec4f(burn, flat, r1, tuft.z), vec4f(laidB.xy, flower, laidB.z));
+  if (flower > 0.0 && dc < 64.0) {
+    let f = atomicAdd(&args[9], 1u);
+    if (f < FLOWER_MAX) { flowers[f] = idx; }
+  }
 }
 `;
   const grassDraw = COMMON + LIGHTING + SUN + GRASS + /* wgsl */ `
@@ -2666,16 +2726,18 @@ fn wnoise(p: vec2f) -> f32 {   // smooth value noise for the wind gust field
   let c = whash(i + vec2f(0.0, 1.0)); let d = whash(i + vec2f(1.0, 1.0));
   return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
 }
-@vertex fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VO {
+var<private> gTang: vec3f;          // direction of the blade where the vertex is
+fn bladeVert(vi: u32, ii: u32) -> VO {
   let bl = blades[ii];
   let root = bl.a.xyz;
   let hgt = bl.a.w;
   // Three blades per root, joined into one strip by zero-area triangles. Far away only the first is
   // drawn, wide enough to stand for all three
+  let flower = bl.d.z > 0.5;                           // one stem, the head is drawn by vsHead
   let bi = vi / 9u;
   let v = u32(clamp(i32(vi % 9u) - 1, 0, 6));
   let far = smoothstep(11.0, 22.0, length(root - G.camPos));
-  if (bi > 0u && far >= 1.0) {
+  if (bi > 0u && (far >= 1.0 || flower)) {
     var o: VO;
     o.pos = vec4f(0.0, 0.0, -1.0, 1.0);
     return o;
@@ -2684,7 +2746,7 @@ fn wnoise(p: vec2f) -> f32 {   // smooth value noise for the wind gust field
   let rnd2 = fract(bl.c.z * 57.1 + f32(bi) * 0.619);
   // what grows here: mostly leaves, some thin stalks carrying a seed head, some dead straw
   let dry = saturate(1.05 - bl.b.y + (bl.c.w - 0.5) * 0.7);
-  let stalk = rnd2 > 0.93 - 0.05 * dry && hgt > 0.2;
+  let stalk = flower || (rnd2 > 0.93 - 0.05 * dry && hgt > 0.2);
   let t0 = select(f32(v / 2u) / 3.0, 1.0, v >= 6u);
   let t = select(t0, array<f32, 4>(0.0, 0.76, 0.87, 1.0)[min(v / 2u, 3u)], stalk);
   let side = select(f32(v % 2u) * 2.0 - 1.0, 0.0, v >= 6u);
@@ -2768,7 +2830,7 @@ fn wnoise(p: vec2f) -> f32 {   // smooth value noise for the wind gust field
   if (ll > lmax) { lean *= lmax / ll; }
   // The blade is a quadratic Bezier curve: straight up from the root, then over towards the lean. Scaled so
   // that it keeps its length however far it bends (after Jahrmann & Wimmer 2017)
-  let H = hgt * select(0.72 + 0.5 * rnd2, 1.35, stalk);
+  let H = hgt * select(select(0.72 + 0.5 * rnd2, 1.35, stalk), 1.1 + 0.35 * rnd2, flower);
   let ll2 = length(lean);
   let dirL = select(facing, lean / max(ll2, 1e-4), ll2 > 1e-3);
   // (a stalk is stiff: it sways less, and its few vertices would show a sharp bend)
@@ -2787,8 +2849,8 @@ fn wnoise(p: vec2f) -> f32 {   // smooth value noise for the wind gust field
   var w = bl.b.w * mix(0.34, 1.0, far) * (0.7 + 0.6 * rnd) * (1.0 - t * t * 0.8) * mix(0.75, 1.0, smoothstep(0.0, 0.3, t));
   var seed = 0.0;
   if (stalk) {
-    seed = smoothstep(0.7, 0.8, t);
-    w = select(0.0045, 0.017, v == 4u || v == 5u) * mix(1.0, 2.2, far);
+    seed = select(smoothstep(0.7, 0.8, t), 0.0, flower);
+    w = select(0.0045, 0.017, (v == 4u || v == 5u) && !flower) * mix(1.0, 2.2, far);
   }
   let toCam = G.camPos - mid;
   let dist = length(toCam);
@@ -2814,6 +2876,7 @@ fn wnoise(p: vec2f) -> f32 {   // smooth value noise for the wind gust field
   base *= 1.0 + (0.25 * gust * (1.0 - lay) + max(0.6 * press, 0.3 * lay)) * t * (1.0 - fl);                   // wind sheen: bowed blades show their pale side
 
   let nf = normalize(cross(ac, tang));
+  gTang = tang;
   var o: VO;
   o.pos = G.viewProj * vec4f(pos, 1.0);
   o.world = pos;
@@ -2827,6 +2890,7 @@ fn wnoise(p: vec2f) -> f32 {   // smooth value noise for the wind gust field
   o.sky = land.y;
   return o;
 }
+@vertex fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VO { return bladeVert(vi, ii); }
 @fragment fn fs(in: VO, @builtin(front_facing) ff: bool) -> @location(0) vec4f {
   let toCam = G.camPos - in.world;
   let dist = length(toCam);
@@ -2864,6 +2928,158 @@ fn wnoise(p: vec2f) -> f32 {   // smooth value noise for the wind gust field
   var c = sun * (base * (saturate(nl) * 0.85 + 0.2) + trans + vec3f(spec * 0.35))
         + base * ambientLight(n) * ao * in.sky * 1.1 + base * in.fire * (0.4 + 0.6 * ao);
   return vec4f(aerial(c, in.world, dist), 1.0);
+}
+
+// ---- Flower heads: petals modelled one by one (a curved strip each), then a small dome in the middle. Once
+// torn off, each petal flies on its own (petalAt)
+@group(0) @binding(14) var<storage, read> flowers: array<u32>;
+const ROWS = 7u;                 // per petal: 7 rows of 2, plus 2 vertices to join the strips
+const SLOTS = 10u;
+@vertex fn vsHead(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VO {
+  let bi = flowers[ii];
+  let bl = blades[bi];
+  let id = vi / (ROWS * 2u + 2u);
+  let torn = bl.d.w >= 0.0;
+  let rough = length(bl.a.xyz - G.camPos);
+  // nothing to draw: unused petals, half of a daisy's when far, petals that have long landed
+  if (id < SLOTS && (id >= select(petalsOf(bl.d.z), TORN, torn) || (rough > 20.0 && id >= 5u) || bl.d.w > 9.0)) {
+    var none: VO;
+    none.pos = vec4f(0.0, 0.0, -1.0, 1.0);
+    return none;
+  }
+  var o = bladeVert(7u, bi);                            // the top of the stem
+  let tip = o.world;
+  let kind = u32(clamp(bl.d.z - 0.5, 0.0, 3.0));
+  let n = min(petalsOf(bl.d.z), select(10u, 5u, rough > 20.0));
+  let r1 = bl.c.z;
+  let dist = length(tip - G.camPos);
+  let grow = (0.85 + 0.35 * fract(r1 * 57.1)) * (1.0 - smoothstep(50.0, 62.0, dist));
+  let len0 = array<f32, 4>(0.05, 0.036, 0.03, 0.032)[kind];
+  let S = grow * max(1.0, dist * 0.0021 / len0);           // never smaller than a pixel or so
+  let len = len0 * S;
+  let face = vec3f(cos(bl.b.x), 0.0, sin(bl.b.x));
+  let N = normalize(gTang * 0.7 + face * 0.5 + vec3f(0.0, 0.4, 0.0));
+  let X = normalize(cross(N, vec3f(0.31, 0.2, 0.93)));
+  let Y = cross(N, X);
+  var pos = vec3f(0.0);
+  var nf = N;
+  var uv = vec3f(0.0);
+  if (id < SLOTS) {
+    let j = u32(clamp(i32(vi % (ROWS * 2u + 2u)) - 1, 0, i32(ROWS * 2u) - 1));
+    let u = f32(j % 2u) * 2.0 - 1.0;
+    let t = 1.0 - pow(1.0 - f32(j / 2u) / f32(ROWS - 1u), 1.6);         // rows closer together at the round tip
+    // outline: narrow where it is attached, widest past the middle
+    let wide = array<f32, 4>(0.68, select(0.17, 0.36, rough > 20.0), 0.46, 0.4)[kind];
+    let s = pow(t, array<f32, 4>(1.25, 1.1, 1.5, 1.3)[kind]) * 2.0 - 1.0;
+    let hw = len * wide * max(sqrt(max(1.0 - s * s, 0.0)), 0.13 * (1.0 - t));
+    let h1 = fract(r1 * 91.7 + f32(id) * 0.417);
+    let ruffle = sin(t * 7.0 + u * 2.0 + h1 * 40.0) * t * array<f32, 4>(0.07, 0.015, 0.02, 0.06)[kind];
+    let hollow = array<f32, 4>(0.45, 0.25, 0.4, 0.3)[kind];
+    if (!torn) {
+      let a = (f32(id) + 0.16 * (h1 - 0.5)) / f32(n) * 6.2831853;
+      let d = X * cos(a) + Y * sin(a);
+      let w = cross(N, d);
+      let cup = array<f32, 4>(0.62, 0.06, 0.45, 0.22)[kind] + 0.16 * (h1 - 0.5);
+      let lay = f32(id % 2u) * 0.05 * len;                               // one petal over the next
+      pos = tip + d * len * (0.1 + t * (1.0 - 0.3 * cup * t)) + w * u * hw
+          + N * (len * (cup * pow(t, 1.5) + ruffle) + u * u * hw * hollow + lay);
+      nf = normalize(N - d * cup * 1.5 * sqrt(t) - w * u * hollow * 1.3);
+    } else {
+      let dl = length(bl.d.xy);                            // (tiny: a car did it, see grassBuild)
+      let age = bl.d.w;
+      let off = petalAt(r1, id, age, bl.a.w, select(bl.d.xy / max(dl, 1e-5), bl.d.xy / 0.009, dl < 0.0095), G.wind.xz);
+      let c = bl.a.xyz + vec3f(off.x, max(off.y, 0.0), off.z);
+      let sz = smoothstep(0.0, 0.2, off.y);                // back down: it is lost in the grass
+      let h2 = fract(h1 * 17.3); let h3 = fract(h1 * 53.9);
+      // tumbling as it drifts: a rocking glide with a slow spin
+      let s1 = age * (3.0 + 3.5 * h1) + h2 * 6.28; let s2 = age * (1.6 + 2.6 * h2) + h3 * 6.28;
+      let w = normalize(vec3f(cos(s2), sin(s1) * 0.75, sin(s2)));
+      let d = normalize(cross(w, vec3f(sin(s1) * 0.6, cos(s1), 0.3 * cos(s2))));
+      let m = cross(w, d);
+      let L = len * 1.2 * sz;
+      let curl = 0.35 + 0.5 * h3;
+      let x = t - 0.5;
+      pos = c + d * L * x + w * u * hw * 1.2 * sz + m * (L * (curl * x * x * 1.6 + ruffle) + u * u * hw * sz * hollow);
+      nf = normalize(m - d * curl * 3.2 * x - w * u * hollow * 1.3);
+    }
+    uv = vec3f(u, t, 2.0 + h1 * 0.9);
+  } else {
+    // the heart: a dome, its rim and its top one after the other
+    let k = clamp(i32(vi - SLOTS * (ROWS * 2u + 2u)) - 1, 0, 16);
+    let rad = len * array<f32, 4>(0.2, 0.27, 0.2, 0.1)[kind];
+    let a = f32(k / 2) * 0.7853982;
+    let rim = f32(1 - k % 2);
+    let d = (X * cos(a) + Y * sin(a)) * rim;
+    pos = tip + d * rad + N * rad * mix(0.75, 0.05, rim);
+    nf = normalize(N + d * 1.2);
+    uv = vec3f(cos(a) * rim, sin(a) * rim, 4.0);
+  }
+  o.pos = G.viewProj * vec4f(pos, 1.0);
+  o.world = pos;
+  o.uv = uv;
+  o.n = nf;
+  o.across = vec3f(f32(kind), r1, 0.0);
+  return o;
+}
+@fragment fn fsHead(in: VO) -> @location(0) vec4f {
+  let toCam = G.camPos - in.world;
+  let dist = length(toCam);
+  let V = toCam / dist;
+  let L = sunDir();
+  let kind = u32(in.across.x + 0.5);
+  let u = in.uv.x; let t = in.uv.y;
+  let px = fwidth(t) + fwidth(u) * 0.5;                 // detail finer than a pixel is left out
+  var n = normalize(in.n);
+  var c = vec3f(0.0);
+  var thin = 1.0;
+  var gloss = 0.06;
+  if (in.uv.z > 3.5) {
+    // florets and stamens packed in the middle
+    let r = length(in.uv.xy);
+    let g = wnoise(in.uv.xy * 7.0 + in.across.y * 50.0);
+    let dots = mix(0.75, 0.45 + 0.9 * g, 1.0 - smoothstep(0.1, 0.5, px));
+    c = array<vec3f, 4>(mix(vec3f(0.1, 0.13, 0.05), vec3f(0.012, 0.01, 0.014), smoothstep(0.35, 0.6, r)), vec3f(0.62, 0.36, 0.03),
+                        vec3f(0.5, 0.34, 0.03), vec3f(0.6, 0.42, 0.06))[kind] * dots;
+    thin = 0.0;
+  } else {
+    let seed = fract(in.uv.z) * 60.0;
+    // veins fan out from the base (u already narrows with the petal) and fork on their way to the edge
+    let wob = (wnoise(vec2f(u * 3.0 + seed, t * 5.0)) - 0.5) * 0.9;
+    let freq = array<f32, 4>(9.0, 4.0, 7.0, 6.0)[kind];
+    let v1 = pow(abs(cos(u * freq + wob)), 14.0);
+    let v2 = pow(abs(cos(u * freq * 2.0 + wob * 2.0 + 0.8)), 10.0) * smoothstep(0.3, 0.7, t) * 0.6;
+    let detail = 1.0 - smoothstep(0.04, 0.16, px);
+    let vein = max(v1, v2) * detail * (1.0 - 0.6 * smoothstep(0.75, 1.0, t));
+    let fibre = (wnoise(vec2f(u * 26.0 + seed, t * 3.5 + seed)) - 0.5) * detail;     // silky streaks along it
+    let blot = wnoise(vec2f(u * 2.2 + seed, t * 3.0 - seed)) - 0.5;
+    if (kind == 0u) {                                      // poppy: crumpled red silk, black at the heart
+      c = mix(vec3f(0.5, 0.028, 0.012), vec3f(0.72, 0.085, 0.03), smoothstep(0.2, 1.0, t) + blot * 0.5);
+      c = mix(c, vec3f(0.02, 0.008, 0.014), 1.0 - smoothstep(0.16, 0.34, t + abs(u) * 0.08 + blot * 0.12));
+      c *= 1.0 - 0.3 * vein + 0.35 * fibre;
+    } else if (kind == 1u) {                               // daisy: white, two grooves, greenish at the base
+      c = mix(vec3f(0.5, 0.53, 0.3), vec3f(0.78, 0.77, 0.73), smoothstep(0.0, 0.35, t));
+      c *= 1.0 - 0.22 * vein + 0.12 * fibre;
+      c = mix(c, vec3f(0.74, 0.5, 0.56), smoothstep(0.82, 1.0, t) * 0.35);
+    } else if (kind == 2u) {                               // buttercup: varnished yellow, orange at the base
+      c = mix(vec3f(0.62, 0.3, 0.01), vec3f(0.8, 0.58, 0.03), smoothstep(0.05, 0.5, t + blot * 0.2));
+      c *= 1.0 - 0.2 * vein + 0.12 * fibre;
+      gloss = 0.35;
+    } else {                                              // violet: pale throat, dark veins
+      c = mix(vec3f(0.62, 0.55, 0.62), mix(vec3f(0.2, 0.09, 0.46), vec3f(0.32, 0.18, 0.6), t + blot * 0.6), smoothstep(0.08, 0.36, t));
+      c *= 1.0 - 0.55 * vein * (1.0 - 0.5 * t) + 0.2 * fibre;
+    }
+    c *= mix(0.62, 1.0, smoothstep(0.0, 0.4, t));          // deeper in the cup
+    c *= 1.0 + 0.14 * smoothstep(0.8, 1.0, abs(u)) * detail;                          // pale thin edge
+    n = normalize(n + (vec3f(fibre, vein * 0.5, -fibre) * 0.35 + blot * 0.15) * detail);
+  }
+  if (dot(n, V) < 0.0) { n = -n; }
+  let nl = dot(n, L);
+  // petals are thin: lit from behind they glow with their own colour, more saturated
+  let trans = c * mix(vec3f(1.0), c / max(max(c.x, max(c.y, c.z)), 0.05), 0.5) * saturate(-nl * 0.8 + 0.15) * (0.55 + 0.9 * pow(saturate(dot(-V, L)), 3.0)) * thin;
+  let hv = normalize(L + V);
+  let spec = pow(saturate(dot(n, hv)), mix(14.0, 50.0, gloss)) * gloss;
+  let col = G.sky1.xyz * in.k.x * (c * (saturate(nl) * 0.9 + 0.12) + trans + spec) + c * ambientLight(n) * in.sky * 1.1 + c * in.fire;
+  return vec4f(aerial(col, in.world, dist), 1.0);
 }
 `;
 
@@ -2995,7 +3211,9 @@ fn shadowLen(h: f32) -> f32 { let L = sunDir(); return min(h * length(L.xz) / ma
   // on its own (density integrated along the view ray, Beer-Lambert). Neighbouring segments are cut by the same
   // plane, so they fill the tube without ever overlapping: no beads, no rings. The billows are 3D noise carried
   // by the smoke (as in the explosions), eroding the tube more and more as it ages.
-  const plume = COMMON + LIGHTING + /* wgsl */ `
+  const plume = COMMON + LIGHTING + HEIGHT + /* wgsl */ `
+@group(0) @binding(5) var<storage, read> H: array<f32>;
+@group(0) @binding(6) var<storage, read> B: array<f32>;
 struct Seg { a: vec4f, b: vec4f, ta: vec4f, tb: vec4f, oa: vec4f, ob: vec4f };  // xyz + radius (x2), tangent + age (x2), drift since birth + density (x2)
 @group(0) @binding(0) var<uniform> G: Globals;
 @group(0) @binding(1) var<storage, read> segs: array<Seg>;
@@ -3005,7 +3223,7 @@ struct Seg { a: vec4f, b: vec4f, ta: vec4f, tb: vec4f, oa: vec4f, ob: vec4f };  
 @group(1) @binding(1) var volCol: texture_2d<f32>;
 @group(1) @binding(2) var volFront: texture_2d<f32>;
 
-struct VO { @builtin(position) pos: vec4f, @location(0) @interpolate(flat) i: u32 };
+struct VO { @builtin(position) pos: vec4f, @location(0) @interpolate(flat) i: u32, @location(1) @interpolate(flat) tint: vec3f };
 @vertex fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VO {
   // oriented box around the segment (only its far faces are drawn, so the camera can be inside)
   var c = array<vec3f, 8>(vec3f(-1.0, -1.0, 0.0), vec3f(1.0, -1.0, 0.0), vec3f(1.0, 1.0, 0.0), vec3f(-1.0, 1.0, 0.0),
@@ -3023,9 +3241,20 @@ struct VO { @builtin(position) pos: vec4f, @location(0) @interpolate(flat) i: u3
   var o: VO;
   o.pos = G.viewProj * vec4f(s.a.xyz + (u * q.x + v * q.y) * R + ax * mix(-e, L + e, q.z), 1.0);
   o.i = ii;
+  let kind = floor(s.ta.w / 100.0);
+  o.tint = vec3f(0.62, 0.61, 0.6);                    // rubber smoke
+  if (kind > 1.5) {                                    // dust: the colour of the ground, as in the blast waves
+    let bm = biome(s.a.xz);
+    var c2 = mix(vec3f(0.36, 0.235, 0.15), vec3f(0.44, 0.345, 0.24), sandAt(s.a.xz));
+    c2 = mix(c2, vec3f(0.42, 0.2, 0.115), saturate(bm.x));
+    c2 = mix(c2, vec3f(0.56, 0.52, 0.45), saturate(bm.y));
+    c2 = mix(c2, vec3f(0.13, 0.12, 0.115), saturate(bm.z));
+    o.tint = mix(c2, vec3f(0.6, 0.54, 0.47), 0.3);       // paler than the ground, or it wouldn't show against it
+  }
   return o;
 }
 
+fn kindOf(s: Seg) -> f32 { return floor(s.ta.w / 100.0); }     // 0 missile, 1 tire smoke, 2 dust
 struct Smoke { d: f32, r: f32, R: f32, age: f32, n: f32 };
 fn smokeAt(s: Seg, p: vec3f, L: f32, fine: bool) -> Smoke {
   // position along the segment (0..1), the same on both sides of a cut
@@ -3034,7 +3263,8 @@ fn smokeAt(s: Seg, p: vec3f, L: f32, fine: bool) -> Smoke {
   let t2 = t * t; let t3 = t2 * t;
   let c = s.a.xyz * (2.0 * t3 - 3.0 * t2 + 1.0) + s.ta.xyz * L * (t3 - 2.0 * t2 + t) + s.b.xyz * (3.0 * t2 - 2.0 * t3) + s.tb.xyz * L * (t3 - t2);
   let R = mix(s.a.w, s.b.w, t);
-  let age = mix(s.ta.w, s.tb.w, t);
+  let kind = kindOf(s);
+  let age = mix(s.ta.w, s.tb.w, t) - kind * 100.0;
   let r = length(p - c) / R;
   if (r >= 1.0) { return Smoke(0.0, r, R, age, 0.5); }
   let q = (p - mix(s.oa.xyz, s.ob.xyz, t)) * 0.16;      // where this smoke was born: the detail travels with it
@@ -3043,7 +3273,7 @@ fn smokeAt(s: Seg, p: vec3f, L: f32, fine: bool) -> Smoke {
   if (fine) { n = n * 0.78 + textureSampleLevel(noise3, rsamp, q * 5.9 + vec3f(0.71, 0.43, 0.29), 0.0).r * 0.22; }
   n = saturate((n - 0.5) * 2.0 + 0.5);
   // the noise pushes the surface in and out: solid lobes with a crisp edge, frayed only once the smoke is old
-  let old = smoothstep(1.3, 3.0, age);
+  let old = max(smoothstep(1.3, 3.0, age), min(kind, 1.0));      // tire smoke is wispy from the start
   let surf = mix(0.62, 0.36, smoothstep(0.0, 0.35, age)) + 0.62 * n - r;
   let shape = saturate(surf * mix(7.0, 2.2, old) - old * 0.25);
   return Smoke(shape * mix(s.oa.w, s.ob.w, t), r, R, age, n);
@@ -3080,7 +3310,8 @@ fn hg(c: f32, g: f32) -> f32 { return (1.0 - g * g) / pow(1.0 + g * g - 2.0 * g 
   if (dz < 1.0) { let w = G.invViewProj * vec4f(ndc, dz, 1.0); t1 = min(t1, length(w.xyz / w.w - ro)); }
   if (t1 <= t0) { discard; }
 
-  let near = t0 < 45.0;
+  let kind = kindOf(s);
+  let near = t0 < 45.0 && kind < 0.5;                   // tire smoke is soft: coarser steps will do
   let n = clamp(i32(ceil((t1 - t0) / (max(s.a.w, s.b.w) * 0.13))), 2, select(8, 16, near));
   let h = (t1 - t0) / f32(n);
   let jitter = fract(sin(dot(in.pos.xy + fract(G.time * 7.31) * 97.0, vec2f(12.9898, 78.233))) * 43758.5453);
@@ -3096,11 +3327,18 @@ fn hg(c: f32, g: f32) -> f32 { return (1.0 - g * g) / pow(1.0 + g * g - 2.0 * g 
     if (m.d < 0.003) { continue; }
     // sunlight: two samples toward the sun, so the lobes shade each other
     let m2 = smokeAt(s, p + sun * m.R * 0.22, L, near);
-    let m3 = smokeAt(s, p + sun * m.R * 0.6, L, false);
-    let od = (m2.d * 0.4 + m3.d * 0.55) * m.R;
+    var od = m2.d * 0.95 * m.R;
+    if (kind < 0.5) { od = (m2.d * 0.4 + smokeAt(s, p + sun * m.R * 0.6, L, false).d * 0.55) * m.R; }
     let lit = 0.62 * ph0 * exp(-od) + 0.2 * exp(-od * 0.3) + 0.06;
     let ao = mix(0.3, 1.0, smoothstep(0.25, 1.0, m.r)) * mix(0.55, 1.1, m.n);
     let soot = mix(vec3f(0.1, 0.099, 0.1), vec3f(0.25, 0.246, 0.243), m.n);
+    if (kind > 0.5) {
+      let e2 = in.tint * (G.sky1.xyz * (0.3 * lit + 0.1) + G.sky2.xyz * mix(ao, 1.0, 0.5) * 0.9 + blast);
+      let k2 = exp(-m.d * h);
+      col += trans * e2 * (1.0 - k2);
+      trans *= k2;
+      continue;
+    }
     var e = soot * (G.sky1.xyz * lit + G.sky2.xyz * ao + blast);
     // burning gas in the first metres, breaking up into glowing pockets between the lobes as it cools
     let heat = 1.1 * exp(-m.age * 5.5) + (0.5 - m.n) * 1.0 * smoothstep(0.0, 0.12, m.age) - 0.16 - 0.25 * m.r - 0.42 * m.age;
