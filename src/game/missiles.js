@@ -5,6 +5,7 @@ import { COM_Y } from './config.js';
 import { Q_ID, add, clamp, cross, dot, len, norm, qAxis, qRot, rand, scale, sub, trs } from './math.js';
 import { car, state } from './state.js';
 import { popup } from './dom.js';
+import { down, touch } from './input.js';
 import { explodeBomb } from './bombs.js';
 import { whoosh } from './crash-sound.js';
 import { pets } from './animals.js';
@@ -77,7 +78,7 @@ export function fireMissile() {
   state.missiles.push({ pos, core: pos.slice(), vel, dir: axis, axis, t: 0, target, pet, jump,
     seed: Math.random() * 6.283, spin: side, motor: false });
   tubeAge[tube] = 0;
-  api.launchBlast(at(0.36), axis, car.vel);
+  api.launchBlast(at(0.36));
   whoosh();
 }
 
@@ -98,15 +99,28 @@ let lastJump = -1;
 // a random kind, not the same twice in a row, among those the car can clear at its current speed
 function pickJump() {
   const v = Math.max(16, Math.hypot(car.vel[0], car.vel[2]));
-  const ok = JUMPS.map((_, i) => i).filter((i) => v * v * Math.sin(2 * JUMPS[i].angle * Math.PI / 180) / 9.81 > JUMPS[i].r * 2.5);
-  const from = ok.length > 1 ? ok.filter((i) => i !== lastJump) : ok.length ? ok : [1];
+  const ok = JUMPS.map((_, i) => i).filter((i) => v * v * Math.sin(2 * JUMPS[i].angle * Math.PI / 180) / 9.81 > JUMPS[i].r * 2.5
+    && 0.204 * (v + 6) * Math.sin(JUMPS[i].angle * Math.PI / 180) < 3);   // nor so steep that the car goes into orbit
+  const from = ok.length > 1 ? ok.filter((i) => i !== lastJump) : ok.length ? ok : [v > 30 ? 2 : 1];
   lastJump = from[Math.floor(Math.random() * from.length)];
   const J = JUMPS[lastJump];
   const s = rand(0.85, 1.15), angle = J.angle + rand(-3, 4), r = J.r * s;
-  // How it throws the car: landing off to one side, the car takes the rim at an angle and rolls that way;
-  // dead ahead, a steep rim flips it and a gentler one just sends it flying
-  const side = Math.random() < 0.45, off = side ? (Math.random() < 0.5 ? -1 : 1) * r * rand(0.24, 0.36) : 0;
-  return { r, depth: J.depth * rand(0.8, 1.25), h: J.h * s * rand(0.9, 1.1), angle, off, kick: side ? 'roll' : angle > 26 || Math.random() < 0.3 ? 'flip' : null };
+  return { r, depth: J.depth * rand(0.8, 1.25), h: J.h * s * rand(0.9, 1.1), angle };
+}
+// Shape of the rim on the car's side: twisted (one side higher: the car rolls), curled (steeper at the very
+// end: more height) or plain. Only the ground is shaped, the car just drives over it. How much twist makes a
+// full turn depends on the time in the air, so on the speed the car will have at the foot of the rim
+// (fitted on simulated jumps); going faster or slower than that gives more or less than a turn.
+let lastTwist = 1;
+function rimEdge(J, dist) {
+  let v = Math.max(8, Math.hypot(car.vel[0], car.vel[2]));
+  const gas = down('arrowup', 'w', 'z') || touch.gas, held = car.boosting && (down('shift') || touch.boost);
+  const push = (t) => held || t < (car.padT || 0);
+  for (let s = 0; s < dist; s += 2) v += ((push(s / v) ? Math.min(16, 900 / v) : gas ? Math.min(12.5, 480 / v) : 0) - 0.0016 * v * v) * 2 / v;
+  const full = 222 / (v * v * Math.sin(J.angle * Math.PI / 180));
+  const k = Math.random();
+  if (k < 0.7 && full < 0.85) { lastTwist = Math.random() < 0.7 ? -lastTwist : lastTwist; return { kind: 'twist', v, twist: lastTwist * full }; }
+  return k < 0.88 && J.angle < 25 && v < 36 ? { kind: 'curl', v, curl: rand(0.2, 0.45) } : { kind: 'plain', v };
 }
 function travelDir() {
   const sp = Math.hypot(car.vel[0], car.vel[2]);
@@ -122,7 +136,7 @@ function aimJump(m) {
   const gap = clamp(v * 1.4, 28, 42) + outerR(m.jump);
   let best = null, bs = 1e9;
   for (const o of left < 0.8 && m.t > 0.5 ? [0, -6, 6, -12, 12] : [0]) {
-    const D = clamp(gap + o, 28, 57) + v * left, x = car.pos[0] + d[0] * D + d[2] * m.jump.off, z = car.pos[2] + d[2] * D - d[0] * m.jump.off;
+    const D = clamp(gap + o, 28, 57) + v * left, x = car.pos[0] + d[0] * D, z = car.pos[2] + d[2] * D;
     const at = (k) => api.heightAt(x + d[0] * k, z + d[2] * k);
     const a = at(-18), b = at(18);
     let bump = Math.abs(o) * 0.02;
@@ -136,11 +150,10 @@ function aimJump(m) {
 }
 function jumpImpact(x, z, J) {
   const power = clamp((J.r / 8) ** 2, 0.6, 1.8);
-  // the car's line, which passes to one side of the middle when the crater is off-centre
-  const dx = x - car.pos[0], dz = z - car.pos[2], D = Math.hypot(dx, dz) || 1, s = clamp(J.off / D, -0.5, 0.5), c = Math.sqrt(1 - s * s);
-  const d = [(dx * c - dz * s) / D, 0, (dz * c + dx * s) / D];
+  const dx = x - car.pos[0], dz = z - car.pos[2], D = Math.hypot(dx, dz) || 1, d = [dx / D, 0, dz / D];
+  J.edge = rimEdge(J, D - outerR(J));
   api.detonate(x, z, power, 'jumpHit', true);
-  api.addJumpCrater(x, z, J.r, J.depth, J.h, J.angle, car.pos[0] + d[0] * 20, car.pos[2] + d[2] * 20);
+  api.addJumpCrater(x, z, J.r, J.depth, J.h, J.angle, car.pos[0] + d[0] * 20, car.pos[2] + d[2] * 20, { ...J.edge, dir: [d[0], d[2]] });
   state.jump = { x, z, d, t: 0, fired: false, r: J.r, power, kind: J };
 }
 function updateJump(dt) {
@@ -168,7 +181,7 @@ export function updateMissiles(dt) {
   for (let i = state.missiles.length - 1; i >= 0; i--) {
     const m = state.missiles[i];
     m.t += dt;
-    m.motor = m.t > 0.04;
+    m.motor = m.t > 0.015;   // lit as the tail clears the tube
     const boost = m.t < BOOST_T;                        // straight out of the tube, before the guidance takes over
     const sp = len(m.vel);
     let dir = sp > 0.01 ? scale(m.vel, 1 / sp) : [0, 1, 0];

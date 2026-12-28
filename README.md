@@ -20,6 +20,9 @@ You have three minutes to score as many points as you can with jumps, rolls, two
 At zero the score is stored in the browser and a new round starts right away. A trick already under way when the
 time runs out still counts, and a wreck costs you time, not points.
 
+A trick is worth its distance times its multiplier. Turns raise it, and two bonuses multiply it further, up to ×3 each:
+flying through fire (+1 per second in the flames) and animals in the shot during the slow motion (+0.5 per animal).
+
 ## Controls
 
 | Key | Action |
@@ -29,7 +32,7 @@ time runs out still counts, and a wreck costs you time, not points.
 | `Space` | Handbrake |
 | `F` | Missiles (from a roof launcher): they chase nearby animals, or blast a jump crater ahead of you |
 | `R` | Put the car back on its wheels and repair it |
-| `L` | Day / night |
+| `L` | Day / night (a 30-second sunset or sunrise) |
 | `N` | New terrain |
 | `M` | Sound on/off (muted by default) |
 | `G` | Explosion quality |
@@ -76,7 +79,7 @@ The ⚙ button in the top right holds the same settings. On touch screens, on-sc
 
 **Stunts**
 - Ramps, kickers, twisted ramps, quarter-pipes, banked curves, chained jumps and turbo pads.
-- Stunt scoring: flips, barrel rolls, spins, jump length and perfect landings, with a slow-motion replay for big jumps.
+- Stunt scoring: flips, barrel rolls, spins, jump length and perfect landings (miss the landing and the counter shatters), with a slow-motion replay for big jumps.
 
 **Rival**
 - A blue CPU car runs the same physics, roams near you, hunts ramps and does its own tricks.
@@ -103,7 +106,7 @@ Then open http://localhost:8123. Add `?seed=1234` to the URL to pick a terrain, 
 - `index.html`, `style.css`: page, HUD and settings menu
 - `src/main.js`: WebGPU setup, render loop, explosions, audio
 - `src/game/`: the game, one ES module per subject. `index.js` is the entry point, `api.js` what the engine offers it
-  - Car: `physics.js`, `air.js` (rolls, air trim, landings, tricks), `damage.js`, `wreck.js`, `tires.js`, `boost.js`
+  - Car: `physics.js`, `shatter.js` (breaking counter), `air.js` (rolls, air trim, landings, tricks), `damage.js`, `wreck.js`, `tires.js`, `boost.js`
   - World: `world.js` (road, regions), `ramps.js`, `pads.js`, `weeds.js`, `loops.js`
   - Others on the road: `rival.js`, `animals.js`, `bombs.js`, `missiles.js`
   - Player: `input.js`, `hud.js`, `dom.js`, `camera.js`, `flow.js` (start, repair, game over)

@@ -14,11 +14,8 @@ function chainOf(k) {
 const mix = (a, b, t) => a + (b - a) * t;
 function varyKit(L, banked, a, b) {
   const l = L * mix(0.8, 1.12, a);
-  return { L: l, S: Math.min(banked ? mix(0.22, 0.35, b) : mix(0.19, 0.4, b), 4.6 / (0.7 * l)) };
+  return { L: l, S: Math.min(banked ? mix(0.31, 0.38, b) : mix(0.19, 0.4, b), 4.6 / (0.7 * l)) };
 }
-// What a face does to the car besides launching it: 'roll' (banked), 'spin' (hip: the landing bends away),
-// 'flip' (steep lip), or nothing
-const kickOf = (tw, hip, S) => (tw ? 'roll' : hip ? 'spin' : S > 0.28 ? 'flip' : null);
 function roadKit(k) {
   const rk = hashI(k, 6047);
   let K = { L: 12, W: 6, LW: 10, D: 14, Ld: 24, type: 'kicker' };
@@ -26,7 +23,7 @@ function roadKit(k) {
   if ((rk >= 0.30 && rk < 0.50) || k === 1 || k === -1) K = { L: 16, W: 10, LW: 14, D: 16, Ld: 26, type: 'twisted' };
   if (rk >= 0.50 && rk < 0.64 && Math.abs(k) > 1) K = { L: 12, W: 7, LW: 12, D: 12, Ld: 26, type: 'hip' };
   if (rk >= 0.64 && rk < 0.72 && Math.abs(k) > 1) K = { L: 40, W: 7, LW: 7, D: 0, Ld: 0, type: 'rollers' };
-  if ((rk >= 0.72 && Math.abs(k) > 1) || k === 2) K = { L: 18, W: 8, LW: 15, D: 18, Ld: 28, type: 'corkscrew' };
+  if ((rk >= 0.72 && Math.abs(k) > 1) || k === 2) K = { L: 18, W: 10, LW: 15, D: 18, Ld: 28, type: 'corkscrew' };
   if (k === 0) K = { L: 16, W: 7, LW: 12, D: 22, Ld: 30, type: 'big' };
   // which way the face twists (+1 / -1: direction of the barrel roll it gives), 0 = flat
   const fwd = hashI(k, 6043) < 0.75 ? 1 : -1;
@@ -35,8 +32,6 @@ function roadKit(k) {
   if (K.type !== 'rollers') {
     const v = varyKit(K.L, !!K.tw, hashI(k, 6101), hashI(k, 6103));
     K.D += K.L - v.L; K.L = v.L; K.S = v.S;
-    K.kick = kickOf(K.tw, K.type === 'hip', v.S);
-    K.dir = K.tw || (K.type === 'hip' ? slotSide(k) * fwd : 0);
   }
   K.LT = K.L;
   return K;
@@ -71,7 +66,7 @@ export function openRamp(cx, cz) {
   const base = { ox: x - dx * L / 2, oz: z - dz * L / 2, dx, dz, tw };
   if (rollers) return { ...base, LT: 36, W: 7 };
   const v = varyKit(r0 < 0.16 ? 15 : r0 < 0.28 ? 14 : r0 < 0.38 ? 10 : hip ? 11 : 15, !!tw, hashI(cx + 131, cz + 59), hashI(cx + 61, cz + 173));
-  return { ...base, LT: v.L, S: v.S, W: tw ? 10 : r0 < 0.38 && r0 >= 0.28 ? 6 : 7, kick: kickOf(tw, hip, v.S), dir: tw || (hip ? sd : 0) };
+  return { ...base, LT: v.L, S: v.S, W: tw ? 10 : r0 < 0.38 && r0 >= 0.28 ? 6 : 7 };
 }
 export function rampInfo(k) {     // roadside ramp k: start point, direction, length (mirror of padSlot / shaders)
   const ch = chainOf(k);
@@ -84,5 +79,5 @@ export function rampInfo(k) {     // roadside ramp k: start point, direction, le
   }
   if (!kitSlot(k)) return null;
   const K = roadKit(k), F = kitFrame(k, K);
-  return { ox: F.ox, oz: F.oz, dx: F.dx, dz: F.dz, LT: K.LT, KT: K.KT, type: K.type, W: K.W, tw: K.tw, S: K.S, kick: K.kick, dir: K.dir };
+  return { ox: F.ox, oz: F.oz, dx: F.dx, dz: F.dz, LT: K.LT, KT: K.KT, type: K.type, W: K.W, tw: K.tw, S: K.S };
 }

@@ -1,6 +1,6 @@
 // Photoscanned rocks: loads the meshes and textures (assets/rocks) and draws the ones the game asks for,
 // instanced, at three levels of detail, each with a soft shadow on the ground.
-window.createRockRenderer = function ({ device, hdrFormat, depthFormat, uniformBuf, sampler, buildMips, mobile, base }) {
+window.createRockRenderer = function ({ device, hdrFormat, depthFormat, uniformBuf, sampler, buildMips, mobile, base, sunBG }) {
   const LAYERS = 6, MAX = 1024, FLOATS = 24;
   const instBuf = device.createBuffer({ size: MAX * FLOATS * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
   const data = new Float32Array(MAX * FLOATS);
@@ -55,6 +55,7 @@ window.createRockRenderer = function ({ device, hdrFormat, depthFormat, uniformB
       primitive: { cullMode: 'none' }, depthStencil: depth(false),
     });
     const common = [{ binding: 0, resource: { buffer: uniformBuf } }, { binding: 1, resource: { buffer: instBuf } }];
+    const lightBG = sunBG(pipeline);
     let bg = null, shadowBG = null;
     R.bind = () => {          // the smoke volume and the ground buffers can be recreated
       const b = base(), pick = (...n) => b.filter((e) => n.includes(e.binding));
@@ -97,7 +98,7 @@ window.createRockRenderer = function ({ device, hdrFormat, depthFormat, uniformB
     };
     R.draw = (pass) => {
       if (!batches.length) return;
-      pass.setPipeline(pipeline); pass.setBindGroup(0, bg);
+      pass.setPipeline(pipeline); pass.setBindGroup(0, bg); pass.setBindGroup(1, lightBG);
       pass.setVertexBuffer(0, vb); pass.setIndexBuffer(ib, 'uint16');
       for (const b of batches) pass.drawIndexed(b.l.count, b.n, b.l.first, b.l.base, b.first);
     };

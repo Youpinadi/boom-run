@@ -3,45 +3,51 @@ import { clamp, qRot } from './math.js';
 import { car, state } from './state.js';
 import { $, hudBal, hudBalNeedle, hudBest, hudEl, hudScore, hudTime, odoKm, setOdoKm } from './dom.js';
 import { down, touch } from './input.js';
-import { countTurns } from './air.js';
+import { countTurns, styleOf } from './air.js';
 import { bestRound } from './flow.js';
 import { GEARS, dashGear, setDashGear } from './engine-sound.js';
-import { bars } from './camera.js';
+import { shatter } from './shatter.js';
 
 const fpsEl = $('fpsMeter');
 let fpsN = 0, fpsT = 0;
 // Jump meter: live distance from the takeoff point while airborne, frozen result after the landing
 export const jumpMeter = { el: null, result: null };
-const meterText = (mult, d) => `<span>${d.toFixed(1)}<small> m</small></span>${mult > 0 ? ` <span class="jm-n">×${mult.toFixed(1)}</span>` : ''}`;
+const styleText = (s) => (s.fire > 1 ? `<span class="jm-x">FIRE ×${s.fire.toFixed(1)}</span>` : '') + (s.animals ? `<span class="jm-x">${s.animals} ANIMAL${s.animals > 1 ? 'S' : ''} ×${s.pet.toFixed(1)}</span>` : '');
+const meterText = (mult, d, s) => `<span>${d.toFixed(1)}<small> m</small></span>${mult > 0 ? ` <span class="jm-n">×${mult.toFixed(1)}</span>` : ''}${styleText(s)}`;
+// The jump didn't end on the wheels: the counter breaks like glass
+export function breakMeter() {
+  const el = jumpMeter.el;
+  jumpMeter.result = null;
+  if (!el || !el.classList.contains('on')) return;
+  shatter(el);
+  el.className = 'gone';
+}
 try { state.bestJump = +(localStorage.getItem('boomrun.bestJump') || 0); } catch (e) { /* storage blocked */ }
 function updateJumpMeter(dt) {
   if (!jumpMeter.el) {
     const el = document.createElement('div');
     el.id = 'jumpMeter';
-    el.innerHTML = '<div class="jm-len">0.0<small> m</small></div><div class="jm-sub"></div><div class="jm-best"></div>';
+    el.innerHTML = '<div class="jm-len">0.0<small> m</small></div>';
     document.body.appendChild(el);   // outside #hud: stays visible during the slow-motion replay
-    jumpMeter.el = el; jumpMeter.len = el.querySelector('.jm-len'); jumpMeter.sub = el.querySelector('.jm-sub'); jumpMeter.best = el.querySelector('.jm-best');
+    jumpMeter.el = el; jumpMeter.len = el.querySelector('.jm-len');
   }
   const a = car.air, el = jumpMeter.el;
-  const best = state.bestJump ? `record ${state.bestJump.toFixed(1)} m` : '';
   if (a && a.t > 0.25 && a.landing === undefined && !car.grounded) {
     const d = Math.hypot(car.pos[0] - a.x0, car.pos[2] - a.z0);
-    const { mult } = countTurns(a);   // live: "×1.4 31.4 m"
-    jumpMeter.len.innerHTML = meterText(mult, d);
-    jumpMeter.sub.textContent = `↑ ${(a.hmax || 0).toFixed(1)} m · ${a.t.toFixed(1)} s`;
-    jumpMeter.best.textContent = best;
+    const turns = countTurns(a).mult, style = styleOf(a);
+    const mult = turns || style.k > 1 ? (turns || 1) * style.k : 0;   // live: turns, fire and animals together
+    jumpMeter.len.innerHTML = meterText(mult, d, style);
     el.className = 'on' + (state.bestJump && d > state.bestJump ? ' rec' : '');
     jumpMeter.result = null;
+  } else if (a && a.landing !== undefined) {
+    // wheels touching down: the counter holds until the landing is judged
   } else if (jumpMeter.result && jumpMeter.result.t > 0) {
     const r = jumpMeter.result;
     r.t -= dt;
     if (r.shown !== true) {
       r.shown = true;
-      if (r.ok) jumpMeter.len.innerHTML = meterText(r.mult, r.len);
-      else jumpMeter.len.innerHTML = 'X';
-      jumpMeter.sub.textContent = r.ok ? 'jump length' : 'not counted';
-      jumpMeter.best.textContent = best;
-      el.className = 'on ' + (r.ok ? (r.len >= state.bestJump - 1e-3 ? 'rec done' : 'done') : 'fail');
+      jumpMeter.len.innerHTML = meterText(r.mult, r.len, r.style);
+      el.className = 'on ' + (r.len >= state.bestJump - 1e-3 ? 'rec done' : 'done');
     }
     if (r.t <= 0) el.className = '';
   } else if (el.classList.contains('on') && !(jumpMeter.result && jumpMeter.result.t > 0)) {
@@ -50,15 +56,6 @@ function updateJumpMeter(dt) {
 }
 export function updateHud(dt) {
   updateJumpMeter(dt);
-  // In slow motion the meter moves to the side, stacked in a column, out of the shot. It stays there
-  // until it fades, so it doesn't hop back to the middle on landing.
-  if (jumpMeter.el) {
-    // (it blinks off for a moment between touchdown and the result: not a real fade)
-    jumpMeter.off = jumpMeter.el.classList.contains('on') ? 0 : (jumpMeter.off || 0) + dt;
-    if (bars.classList.contains('on')) jumpMeter.side = true;
-    else if (jumpMeter.off > 0.6) jumpMeter.side = false;
-    jumpMeter.el.classList.toggle('side', !!jumpMeter.side);
-  }
   if (hudEl.hidden) return;
   // fps meter: real frames per second, refreshed twice a second
   fpsN++; fpsT += performance.now() - (updateHud.last || performance.now()); updateHud.last = performance.now();

@@ -266,7 +266,7 @@
   });
   const repeatSampler = device.createSampler({
     addressModeU: 'repeat', addressModeV: 'repeat',
-    magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear', maxAnisotropy: 8,
+    magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear', maxAnisotropy: MOBILE ? 4 : 16,
   });
   // Photoscanned ground (assets/ground): one array layer per material. The game starts on neutral 1x1
   // placeholders and swaps the real textures in once they're loaded, so nothing waits for the download.
@@ -613,7 +613,7 @@
   let craterDirty = false, craterReadPending = false;
   const craterStaging = device.createBuffer({ size: HM_N * HM_N * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
 
-  const craterU = new Float32Array(68);
+  const craterU = new Float32Array(100);
   const craterBuf = device.createBuffer({ size: craterU.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   const craterPipeline = device.createComputePipeline({
     layout: 'auto',
@@ -652,7 +652,54 @@
     entries: [{ binding: 0, resource: { buffer: uniformBuf } }],
   });
 
-  const groundModule = mod(S.ground, 'ground');
+  const NIGHT_SHIFT = 30;   // seconds for day to turn into night, and back
+  // ---- Sun shadows (see SUN in shaders.js): sun and sky reaching the terrain, and the cars seen from the sun
+  const SHADE_N = MOBILE ? 256 : 512, OBJ_N = MOBILE ? 1024 : 2048, OBJ_EXT = 40, OBJ_RANGE = 260, SHADE_FAR = 1300;
+  const shadeTexture = device.createTexture({ size: [SHADE_N, SHADE_N, 2], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING });
+  const objDepth = device.createTexture({ size: [OBJ_N, OBJ_N], format: 'depth32float', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT });
+  const objDepthView = objDepth.createView();
+  const sunU = new Float32Array(28);
+  const sunBuf = device.createBuffer({ size: sunU.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  const objSampler = device.createSampler({ compare: 'less', magFilter: 'linear', minFilter: 'linear' });
+  const sunBG = (pipeline) => device.createBindGroup({ layout: pipeline.getBindGroupLayout(1), entries: [
+    { binding: 0, resource: { buffer: sunBuf } }, { binding: 1, resource: shadeTexture.createView({ dimension: '2d-array' }) }, { binding: 2, resource: clampSampler },
+    { binding: 3, resource: objDepthView }, { binding: 4, resource: objSampler }] });
+  const shadePipeline = device.createComputePipeline({ layout: 'auto', compute: { module: mod(S.sunShade, 'sunShade'), entryPoint: 'main' } });
+  const shade = [0, 1].map(() => {
+    const buf = device.createBuffer({ size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    return { buf, c: null, sun: [0, 0, 0], dirty: true, wait: 0, bg: device.createBindGroup({ layout: shadePipeline.getBindGroupLayout(0), entries: [
+      { binding: 0, resource: { buffer: buf } }, { binding: 1, resource: { buffer: heightBuf } }, { binding: 2, resource: { buffer: baseBuf } },
+      { binding: 3, resource: shadeTexture.createView({ dimension: '2d-array' }) }] }) };
+  });
+  // Only redone when the ground or the sun has changed, one layer per frame, and a few frames apart at most
+  function stepShade(cp, sun, at) {
+    const t = SHADE_FAR / SHADE_N * 8, moved = Math.max(Math.abs(at[0] - (shade[1].c || [1e9])[0]), Math.abs(at[2] - (shade[1].c || [0, 1e9])[1])) > 180;
+    const want = [terrain.near, moved ? [Math.round(at[0] / t) * t, Math.round(at[2] / t) * t] : shade[1].c];
+    if (craterU[0] > 0 || rutCount > 0) shade[0].dirty = true;
+    for (const i of [0, 1]) {
+      const s = shade[i];
+      s.wait--;
+      const recentred = !s.c || want[i][0] !== s.c[0] || want[i][1] !== s.c[1];
+      const turned = s.sun[0] * sun[0] + s.sun[1] * sun[1] + s.sun[2] * sun[2] < 0.999995;
+      if (!recentred && (s.wait > 0 || !(s.dirty || turned))) continue;
+      s.c = want[i].slice(); s.sun = sun.slice(); s.dirty = false; s.wait = craterU[0] > 0 ? 4 : rutCount > 0 ? 12 : 6;
+      device.queue.writeBuffer(s.buf, 0, new Float32Array([...s.c, i ? SHADE_FAR : HM_EXT, i, ...sun, 0]));
+      cp.setPipeline(shadePipeline); cp.setBindGroup(0, s.bg); cp.dispatchWorkgroups(SHADE_N / 8, SHADE_N / 8);
+      break;
+    }
+  }
+  // The sun's view: a box around the car, looking along the light, moved by whole texels so edges don't crawl
+  function sunView(sun, at) {
+    const z = sun, l = Math.hypot(z[0], z[2]) || 1, x = [z[2] / l, 0, -z[0] / l], y = [z[1] * x[2], z[2] * x[0] - z[0] * x[2], -z[1] * x[0]];
+    const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2], tx = OBJ_EXT / OBJ_N, s = 2 / OBJ_EXT, d = 1 / OBJ_RANGE;
+    const cx = Math.round(dot(x, at) / tx) * tx, cy = Math.round(dot(y, at) / tx) * tx, cz = dot(z, at);
+    sunU.set([x[0] * s, y[0] * s, -z[0] * d, 0, x[1] * s, y[1] * s, -z[1] * d, 0, x[2] * s, y[2] * s, -z[2] * d, 0, -cx * s, -cy * s, cz * d + 0.4, 1]);
+    const a = shade[0].c || [0, 0], b = shade[1].c || [0, 0];
+    sunU.set([a[0], a[1], HM_EXT, 0, b[0], b[1], SHADE_FAR, 0, OBJ_EXT, OBJ_RANGE, 1 / OBJ_N, 0], 16);
+    device.queue.writeBuffer(sunBuf, 0, sunU);
+  }
+
+  const groundModule = mod(MOBILE ? S.ground.replace('SEE_FAR = 1.0', 'SEE_FAR = 0.4') : S.ground, 'ground');
   const makeGroundPipeline = (entryPoint) => device.createRenderPipeline({
     layout: 'auto',
     vertex: { module: groundModule, entryPoint },
@@ -661,6 +708,7 @@
     depthStencil: { format: DEPTH_FORMAT, depthWriteEnabled: true, depthCompare: 'less' },
   });
   const terrainPipeline = makeGroundPipeline('vsTerrain');
+  const terrainSunBG = sunBG(terrainPipeline);
   let terrainBG = null; // created in createSim() (they need the smoke volume for shadows)
 
   // Instanced meshes: unit box, unit cylinder (axis along X), plus the car model's primitives
@@ -840,7 +888,7 @@
   device.queue.writeBuffer(meshIB, 0, meshes.indices);
   const MAX_INST = 2048;
   const rocks = window.createRockRenderer({ device, hdrFormat: HDR_FORMAT, depthFormat: DEPTH_FORMAT, uniformBuf, sampler: repeatSampler, buildMips,
-    mobile: MOBILE, base: () => sim.groundEntries() });
+    mobile: MOBILE, base: () => sim.groundEntries(), sunBG });
   const instBuf = device.createBuffer({ size: MAX_INST * 96, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
   const instData = new Float32Array(MAX_INST * 24);
   const meshModule = mod(S.mesh, 'mesh');
@@ -857,6 +905,14 @@
     fragment: { module: meshModule, entryPoint: 'fs', targets: [{ format: HDR_FORMAT }] },
     primitive: { cullMode: 'none' },
     depthStencil: { format: DEPTH_FORMAT, depthWriteEnabled: true, depthCompare: 'less' },
+  });
+  const meshSunBG = sunBG(meshPipeline);
+  const casterPipeline = device.createRenderPipeline({
+    layout: 'auto',
+    vertex: { module: mod(S.meshShadow, 'meshShadow'), entryPoint: 'vs', buffers: [{ arrayStride: 36, attributes: [
+      { shaderLocation: 0, offset: 0, format: 'float32x3' }, { shaderLocation: 1, offset: 12, format: 'float32x3' }, { shaderLocation: 2, offset: 24, format: 'float32x3' }] }] },
+    primitive: { cullMode: 'none' },
+    depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less', depthBias: 2, depthBiasSlopeScale: 1.5 },
   });
   const glowPipeline = device.createRenderPipeline({
     layout: 'auto',
@@ -892,6 +948,8 @@
     dentU.set(M.invert(bodyM), 212);
     device.queue.writeBuffer(dentBuf, 196 * 4, dentU, 196, 32);
   }
+  const casterBG = [device.createBindGroup({ layout: casterPipeline.getBindGroupLayout(0), entries: [{ binding: 1, resource: { buffer: instBuf } }, { binding: 2, resource: { buffer: dentBuf } }] }),
+    device.createBindGroup({ layout: casterPipeline.getBindGroupLayout(1), entries: [{ binding: 0, resource: { buffer: sunBuf } }] })];
   const meshBG = device.createBindGroup({
     layout: meshPipeline.getBindGroupLayout(0),
     entries: [
@@ -1076,6 +1134,7 @@
     layout: grassDrawPipeline.getBindGroupLayout(0),
     entries: [{ binding: 0, resource: { buffer: uniformBuf } }, { binding: 11, resource: { buffer: bladeBuf } }],
   });
+  const grassSunBG = sunBG(grassDrawPipeline);
   let grassBuildBG = null;   // created in createSim (needs the smoke volume for shadows)
 
   // ---- Tire ruts (compute into the crater heightmap) and skid marks (darkening strips)
@@ -1166,7 +1225,7 @@
   function plumeNode(pl, x, y, z, dir, age) {
     const a = pl.along;     // slow swelling along the trail, so it isn't a perfect tube
     const k = 1 + 0.2 * Math.sin(a * 0.55) + 0.14 * Math.sin(a * 0.23 + 1.3);
-    return { x, y, z, x0: x, y0: y, z0: z, vx: -dir[0] * 7, vy: -dir[1] * 7, vz: -dir[2] * 7, age, k, lift: 2.2 + 1.8 * Math.sin(a * 0.9) * Math.sin(a * 0.41) };   // hotter lumps rise more
+    return { r: 0.16, x, y, z, x0: x, y0: y, z0: z, vx: -dir[0] * 7, vy: -dir[1] * 7, vz: -dir[2] * 7, age, k, lift: 2.2 + 1.8 * Math.sin(a * 0.9) * Math.sin(a * 0.41) };   // hotter lumps rise more
   }
   function feedPlume(pl, a, b, dir, dt) {
     const dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2], flown = Math.hypot(dx, dy, dz);
@@ -1179,17 +1238,9 @@
     pl.left = flown - (d - PLUME_GAP);
     pl.head = plumeNode(pl, b[0], b[1], b[2], dir, 0);     // the open end follows the nozzle
     pl.fed = true;
-    if (Math.random() < dt * 60) add(b[0], b[1], b[2], -dir[0] * 4, -dir[1] * 4, -dir[2] * 4, rand(0.05, 0.08), 0, KIND.fire, rand(0.2, 0.28), 1.7, 6.0, 0, 3.0, -0.8);
   }
-  // A missile leaving its tube: flash and flame at the muzzle
-  function launchBlast(a, ax, cv) {
-    add(a[0], a[1], a[2], cv[0], cv[1], cv[2], 0.05, 0, KIND.flash, 0.24, 1, 0, 0, 0, 0);
-    addLight({ x: a[0], y: a[1] + 0.3, z: a[2], i0: 12, cool: 0.09, rise: 0, maxRise: 0 });
-    for (let i = 0; i < 7; i++) {
-      const s = rand(3, 12), v = (k) => cv[k] + ax[k] * s + rand(-0.7, 0.7);
-      add(a[0], a[1], a[2], v(0), v(1), v(2), rand(0.06, 0.13), 0, KIND.fire, rand(0.1, 0.2), 1.7, 6, 0, 3, 0.8);
-    }
-  }
+  // A missile leaving its tube lights up the car and the ground around. The flame and the smoke are the plume's own
+  function launchBlast(a) { addLight({ x: a[0], y: a[1] + 0.3, z: a[2], i0: 12, cool: 0.09, rise: 0, maxRise: 0 }); }
   // Smooth landing: a burst of volumetric dust squeezed out from under the car, then a weaker one as it
   // rolls on. Each keeps part of the car's speed, slows down and settles.
   const PUFF_LIFE = 1.2, puffs = [];
@@ -1856,12 +1907,24 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
   const scorches = [];
   const events = []; // { t, fn }
   const emitters = [];
+  // Rough shape of the fireballs, for the game (the real ones only exist on the GPU): each swells, rises and burns out
+  const fires = [];
+  function stepFires(dt) {
+    for (const e of emitters) if (!e.fire && e.age >= 0 && e.fuel > 0.25) { e.fire = true; fires.push({ x: e.x, y: e.y, z: e.z, r: e.radius, t: 0, life: 1 + 0.35 * Math.min(e.fuel, 3) }); }
+    for (let i = fires.length - 1; i >= 0; i--) if ((fires[i].t += dt) > fires[i].life) fires.splice(i, 1);
+  }
+  const inFire = (p) => fires.some((f) => Math.hypot(p[0] - f.x, p[1] - f.y - 4 * f.t, p[2] - f.z) < f.r * (0.7 + 0.5 * Math.min(1, f.t / 0.35)) + 1);
   const craters = [];   // waiting to be carved: { x, z, radius, height, bowl, slope }
   // Round crater with a raised rim: crest radius, bowl depth, rim height (m), takeoff angle of the rim (deg)
-  function addCrater(x, z, radius, depth, height, angle) {
+  // edge: { twist, curl, dir } shapes the side of the rim that faces dir (see the crater shader), in metres
+  function addCrater(x, z, radius, depth, height, angle, edge = {}) {
     const slope = 1.7 * height / Math.tan(angle * Math.PI / 180);   // the outer slope is a power curve of exponent 1.7
-    craters.push({ x, z, radius, height, bowl: depth / height, slope });
+    craters.push({ x, z, radius, height, bowl: depth / height, slope,
+      twist: (edge.twist || 0) / height, curl: (edge.curl || 0) / height, dir: edge.dir || [0, 1] });
   }
+  // Even a small blast leaves a proper hole (m); the few extra percent keep the smallest ones from looking identical
+  const CRATER_MIN = { radius: 3.5, depth: 1.1, rim: 0.5 };
+  const atLeast = (min, v) => Math.max(v, min * rand(1, 1.25));
   let shakeAmp = 0;
 
   function schedule(delay, fn) { events.push({ t: simTime + delay, fn }); }
@@ -1959,7 +2022,8 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
     addShock(cx, cy, cz, power, P.blast);
 
     // Crater: carved into the heightmap over the first few frames
-    if (P.crater[1] > 0) addCrater(cx, cz, radius * P.crater[0] * rand(0.8, 1.25), P.crater[1] * s * rand(0.7, 1.3), P.rim[0] * s * rand(0.7, 1.4), Math.max(8, P.rim[1] + rand(-6, 7)));
+    if (P.crater[1] > 0) addCrater(cx, cz, atLeast(CRATER_MIN.radius, radius * P.crater[0] * rand(0.8, 1.25)), atLeast(CRATER_MIN.depth, P.crater[1] * s * rand(0.7, 1.3)), atLeast(CRATER_MIN.rim, P.rim[0] * s * rand(0.7, 1.4)), Math.max(8, P.rim[1] + rand(-6, 7)),
+      (() => { const a = rand(0, Math.PI * 2); return { twist: P.rim[0] > 0.9 ? rand(-0.35, 0.35) : 0, dir: [Math.sin(a), Math.cos(a)] }; })());   // no rim is quite even
     const area = s * s;
 
     // Flash
@@ -2063,7 +2127,7 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
     lights.length = 0;
     scorches.length = 0; laid.length = 0;
     if (game) game.resetRocks();
-    emitters.length = 0;
+    emitters.length = 0; fires.length = 0;
     craters.length = 0;
     plumes.length = 0; puffs.length = 0;
     clearSim();
@@ -2328,7 +2392,8 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
       for (const c of craters.slice(0, 8)) {
         c.age = Math.min(1, (c.age || 0) + stepC / FORM);
         craterU.set([c.x, c.z, c.radius, c.height * (1 - Math.pow(1 - c.age, 2.5))], 4 + nc * 4);
-        craterU.set([c.bowl, c.slope], 36 + nc * 4);
+        craterU.set([c.bowl, c.slope, c.twist, c.curl], 36 + nc * 4);
+        craterU.set(c.dir, 68 + nc * 4);
         nc++;
       }
       for (let k = craters.length - 1; k >= 0; k--) if (craters[k].age >= 1) craters.splice(k, 1);
@@ -2338,6 +2403,7 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
     device.queue.writeBuffer(craterBuf, 0, craterU);
 
     for (const e of emitters) e.age += dt;
+    stepFires(dt);
     while (emitters.length && emitters[0].age > 0.6) emitters.shift();
   }
 
@@ -2415,8 +2481,8 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
     writeUniforms.adapt = (writeUniforms.adapt ?? 1) + (adaptT - (writeUniforms.adapt ?? 1)) * (dt > 0 ? ad : 1);
     if (!isFinite(writeUniforms.adapt)) writeUniforms.adapt = 1;
     window.__adaptDbg = writeUniforms.adapt;
-    // day <-> night: ease the blend toward the target (about 4 s), then write the blended lighting
-    { const S = window.SKY; const step = (dt > 0 ? Math.min(dt, 0.1) : 0) / 4; S.nightK += Math.max(-step, Math.min(step, S.nightTarget - S.nightK)); }
+    // day <-> night: a sunset or sunrise of NIGHT_SHIFT seconds of real time, slow motion included
+    { const S = window.SKY, now = performance.now(), step = (dt > 0 ? Math.min((now - (S.last || now)) / 1000, 0.1) : 0) / NIGHT_SHIFT; S.last = now; S.nightK += Math.max(-step, Math.min(step, S.nightTarget - S.nightK)); }
     const lit = window.SKY.lit();
     u.set([...lit.sun, lit.k], 236); u.set([...lit.sunCol, lit.cover], 240); u.set([...lit.ambient, 0], 244); u.set([...lit.horizon, 0], 248); u.set([...lit.zenith, 0], 252);
     u[48] = settings.exposure * writeUniforms.adapt * (1 + 1.1 * lit.k); u[49] = settings.bloom; u[50] = 0; u[51] = scorches.length;
@@ -2598,6 +2664,27 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
     flushSpawns();
     writeUniforms(dt);
 
+    const sunNow = window.SKY.lit().sun, carNow = game && game.carFluid(), sunAt = carNow ? carNow.pos : camPos;
+    const draws = game ? game.instances().slice(0, MAX_INST) : [];
+    draws.forEach((d, i) => {
+      instData.set(d.m, i * 24);
+      instData.set(d.color, i * 24 + 16);
+      instData.set(d.emit, i * 24 + 20);
+    });
+    if (draws.length) device.queue.writeBuffer(instBuf, 0, instData, 0, draws.length * 24);
+    // consecutive draws of the same mesh go out as one instanced call
+    const drawMeshes = (pass) => {
+      pass.setVertexBuffer(0, meshVB);
+      pass.setIndexBuffer(meshIB, 'uint32');
+      for (let i = 0; i < draws.length;) {
+        const d = draws[i], r = meshes.ranges[d.key];
+        let j = i + 1;
+        while (j < draws.length && draws[j].key === d.key && !draws[j].glow && !d.glow) j++;
+        if (r && !d.glow) pass.drawIndexed(r.count, j - i, r.first, r.base, i);
+        i = j;
+      }
+    };
+
     const enc = device.createCommandEncoder();
 
     if (PROFILE && !prof.pending) prof.n = 0;
@@ -2607,6 +2694,8 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
       cp.setBindGroup(0, craterBG);
       cp.dispatchWorkgroups(HM_N / 16, HM_N / 16);
     }
+    stepShade(cp, sunNow, sunAt);
+    sunView(sunNow, sunAt);
     stampPrints(cp);
     stepWaves(cp, dt);
     if (!SKIP.grass) {
@@ -2674,6 +2763,11 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
     }
     }
 
+    const sp = enc.beginRenderPass({ colorAttachments: [], depthStencilAttachment: { view: objDepthView, depthLoadOp: 'clear', depthStoreOp: 'store', depthClearValue: 1 },
+      timestampWrites: tw('sun shadows') });
+    if (draws.length) { sp.setPipeline(casterPipeline); casterBG.forEach((b, i) => sp.setBindGroup(i, b)); drawMeshes(sp); }
+    sp.end();
+
     const main = enc.beginRenderPass({
       colorAttachments: [{ view: targets.hdrView, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }],
       depthStencilAttachment: { view: targets.depthView, depthLoadOp: 'clear', depthStoreOp: 'store', depthClearValue: 1 },
@@ -2685,6 +2779,7 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
     if (!SKIP.terrain) {
       main.setPipeline(terrainPipeline);
       main.setBindGroup(0, terrainBG);
+      main.setBindGroup(1, terrainSunBG);
       main.setIndexBuffer(terrainIB, 'uint32');
       if (window.__noCull) { terrainRuns.length = 0; terrainRuns.push([0, chunkFirst[TCHN * TCHN]]); } else cullTerrain(viewProj);
       for (const [first, count] of terrainRuns) main.drawIndexed(count, 1, first);
@@ -2694,6 +2789,7 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
     if (!SKIP.grass) {
       main.setPipeline(grassDrawPipeline);
       main.setBindGroup(0, grassDrawBG);
+      main.setBindGroup(1, grassSunBG);
       main.drawIndirect(grassArgs, 0);
     }
     if (skidCount) {
@@ -2703,27 +2799,12 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
       main.draw(skidCount * 6);
     }
     if (!SKIP.rocks) rocks.draw(main);
-    if (game) {
-      const draws = game.instances().slice(0, MAX_INST);
+    {
       if (draws.length) {
-        draws.forEach((d, i) => {
-          instData.set(d.m, i * 24);
-          instData.set(d.color, i * 24 + 16);
-          instData.set(d.emit, i * 24 + 20);
-        });
-        device.queue.writeBuffer(instBuf, 0, instData, 0, draws.length * 24);
         main.setPipeline(meshPipeline);
         main.setBindGroup(0, meshBG);
-        main.setVertexBuffer(0, meshVB);
-        main.setIndexBuffer(meshIB, 'uint32');
-        // consecutive draws of the same mesh go out as one instanced call
-        for (let i = 0; i < draws.length;) {
-          const d = draws[i], r = meshes.ranges[d.key];
-          let j = i + 1;
-          while (j < draws.length && draws[j].key === d.key && !draws[j].glow && !d.glow) j++;
-          if (r && !d.glow) main.drawIndexed(r.count, j - i, r.first, r.base, i);
-          i = j;
-        }
+        main.setBindGroup(1, meshSunBG);
+        drawMeshes(main);
         if (draws.some((d) => d.glow)) {
           main.setPipeline(glowPipeline);
           main.setBindGroup(0, glowBG);
@@ -3077,11 +3158,10 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
   const newWorld = () => { const u = new URL(location.href); u.searchParams.set('seed', String(1 + Math.floor(Math.random() * 999999))); location.href = u.toString(); };
   document.getElementById('newWorldBtn').addEventListener('click', (e) => { e.stopPropagation(); newWorld(); });
   window.addEventListener('keydown', (e) => { if ((e.key === 'n' || e.key === 'N') && !e.ctrlKey && !e.metaKey && !e.repeat && !(e.target instanceof HTMLInputElement)) newWorld(); });
-  // Night mode: rebuilds the sky and lighting, so it reloads the page (same terrain)
   const nightBtn = document.getElementById('nightBtn');
   const showNight = () => { setIcon(nightBtn.querySelector('.ic'), window.SKY.night ? 'moon' : 'sun'); nightBtn.querySelector('.cap').textContent = window.SKY.night ? 'Night' : 'Day'; };
   showNight();
-  // Night mode: the lighting blends live from one to the other over a few seconds (no reload)
+  // Night mode: the lighting blends live from one to the other (sunset / sunrise, see NIGHT_SHIFT)
   const toggleNight = () => {
     const S = window.SKY;
     S.night = !S.night;
@@ -3196,9 +3276,9 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
     detonate: (x, z, power, preset, exact) => detonate(x, z, power, preset, exact),
     // (cx, cz): a point between the car and the crater. The editable ground is moved there first if
     // needed, so that a distant crater can't fall partly outside it.
-    addJumpCrater: (x, z, radius, depth, height, angle, cx, cz) => {
+    addJumpCrater: (x, z, radius, depth, height, angle, cx, cz, edge) => {
       recenterTerrain(cx, cz, false, 8);
-      addCrater(x, z, radius, depth, height, angle);
+      addCrater(x, z, radius, depth, height, angle, edge);
     },
     clearScene,
     heightAt: cpuHeightAt,
@@ -3207,7 +3287,7 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
     mobile: MOBILE,
     shocks: () => shocks, laid: () => laid,
     setPads: (a) => uniforms.set(a, 284),
-    addRut, addSkid, spawnDust, detonateFar, addPrint, startPlume, feedPlume, launchBlast, landDust, setDents, setDentFrame, addTrailSeg,
+    inFire, addRut, addSkid, spawnDust, detonateFar, addPrint, startPlume, feedPlume, launchBlast, landDust, setDents, setDentFrame, addTrailSeg,
     rockShapes: () => rocks.shapes,
     waterAt: cpuWaterAt, addWaveDrop, spawnSplash, spawnSmoke, stampWater,
     // glass shard: tiny glinting fleck, ballistic, settles on the ground

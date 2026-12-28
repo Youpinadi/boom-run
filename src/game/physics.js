@@ -7,7 +7,7 @@ import { BOX_C, addDent } from './damage.js';
 import { down, rumble, touch } from './input.js';
 import { resetUpright } from './flow.js';
 import { shedAt, wreckCar } from './wreck.js';
-import { airTrim, landJump, rampSpin } from './air.js';
+import { airTrim, landJump } from './air.js';
 import { metalCrunch } from './crash-sound.js';
 import { impactMark } from './tires.js';
 import { hitRocks, rockBump } from './rocks.js';
@@ -240,13 +240,18 @@ export function physicsStep(h) {
   // body bobs less (never acts in the air)
   if (contacts >= 3 && !car.dead) {
     const STAB = 9;
-    const yawW = scale(up, dot(car.angVel, up));
+    // measured against the ground, which may itself be turning under the car (a curved or twisted takeoff):
+    // the damping only soaks up what isn't in the shape of the ground
+    const e = 0.7, d = 0.02, px = car.vel[0] * d, pz = car.vel[2] * d;
+    const n = (x, z) => norm([api.heightAt(x - e, z) - api.heightAt(x + e, z), 2 * e, api.heightAt(x, z - e) - api.heightAt(x, z + e)]);
+    let wg = scale(cross(n(car.pos[0] - px, car.pos[2] - pz), n(car.pos[0] + px, car.pos[2] + pz)), 1 / (2 * d));
+    if (len(wg) > 6) wg = scale(norm(wg), 6);
+    const rel = sub(car.angVel, wg), yawW = add(wg, scale(up, dot(rel, up)));
     car.angVel = add(yawW, scale(sub(car.angVel, yawW), Math.exp(-STAB * h)));
     const vUp = dot(car.vel, up);
     car.vel = sub(car.vel, scale(up, vUp * (1 - Math.exp(-(STAB * 0.2) * h))));
   }
 
-  rampSpin(h, contacts, up, fwd);
   airTrim(h, contacts, fwd);
   // Otherwise the car follows pure ballistics once airborne (gravity, drag, its own spin)
   car.angVel = scale(car.angVel, Math.exp(-(contacts ? 1.2 : 0.12) * h));
@@ -316,17 +321,6 @@ export function physicsStep(h) {
   car.grounded = contacts > 0 || bodyHit;
   if (wasGrounded && !car.grounded && driving) {
     car.air = { t: 0, pitch: 0, yaw: 0, roll: 0, x0: car.pos[0], z0: car.pos[2] };
-    // Clean takeoff: the rear wheels leave the lip after the front ones and kick the nose down, so the
-    // car would dive through the whole flight. Like a well-shaped kicker, the pitch rate at takeoff is set
-    // to follow the arc of the jump (the nose tracks the falling trajectory). Roll and yaw are kept, and
-    // nothing is changed once airborne.
-    const v2 = dot(car.vel, car.vel);
-    if (v2 > 64) {
-      const right = norm(cross(up, fwd));
-      const wArc = scale(cross(car.vel, [0, -9.81, 0]), 1 / v2);   // rotation rate of the velocity direction
-      const pr = dot(car.angVel, right), want = dot(wArc, right);
-      car.angVel = add(car.angVel, scale(right, want - pr));
-    }
   }
   if (car.air) {
     // land only once all four wheels are down (or the body hits): a 2-wheel touch keeps the jump going
@@ -356,6 +350,18 @@ export function physicsStep(h) {
     }
     if (car.air && car.air.landing === undefined && !car.grounded) {
       car.air.t += h;
+      // The rear wheels leave the lip after the front ones and kick the nose down, which would send every jump
+      // into a nose-dive. So, once clear of the ground, the pitch rate is set to follow the arc of the jump.
+      // Only the pitch: roll and yaw are whatever the takeoff gave, and nothing turns the car after that.
+      if (!car.air.arc && car.air.t > 0.05) {
+        car.air.arc = true;
+        const v2 = dot(car.vel, car.vel);
+        if (v2 > 64) {
+          const right = norm(cross(up, fwd)), wArc = scale(cross(car.vel, [0, -9.81, 0]), 1 / v2);
+          car.angVel = add(car.angVel, scale(right, dot(wArc, right) - dot(car.angVel, right)));
+        }
+      }
+      if (!SIM_AI && api.inFire(car.pos)) car.air.fire = (car.air.fire || 0) + h;   // seconds spent in the flames
       car.air.hmax = Math.max(car.air.hmax || 0, car.pos[1] - COM_Y - api.heightAt(car.pos[0], car.pos[2]));
       car.air.v = car.vel.slice();                               // last airborne velocity (landing keeps the speed)
       car.air.pitch += dot(car.angVel, qRot(car.q, [1, 0, 0])) * h;

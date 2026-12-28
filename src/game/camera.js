@@ -119,7 +119,7 @@ function startCine() {
       }
     }
   }
-  if (!eye) return;   // nowhere to film it from: skip the replay
+  if (!eye) { shot = 'follow'; eye = followEye(dir, s, 0); }   // no clear spot to film from: ride along behind the car
   lastShot = shot;
   // the smoke volume stays put during the replay, between the flight and the blast, so the explosion
   // isn't cut off by the volume sliding along with the car
@@ -180,10 +180,10 @@ function updateCine(realDt) {
     state.cineReq = undefined;
     if (tRem > 0.35) { car.air.filmed = true; startCine(); if (cine && !cine.ground) cine.manual = true; }
   }
-  // Big jumps start one on their own, once per jump
-  if (!cine && car.air && !car.air.autoCine && state.mode === 'playing' && cineCooldown <= 0 && !keys.enter && car.air.t > 0.12 && car.air.t < 0.6) {
-    const { tRem } = predictAir();
-    if (tRem + car.air.t > 1.4 && Math.hypot(car.vel[0], car.vel[2]) > 10) { car.air.autoCine = car.air.filmed = true; startCine(); }
+  // Big jumps start one on their own, once per jump. Jumps off a missile's crater always do, unless they are tiny
+  const crater = !!(state.jump && state.jump.fired);
+  if (!cine && car.air && !car.air.autoCine && state.mode === 'playing' && (crater || cineCooldown <= 0) && !keys.enter && car.air.t > 0.12 && car.air.t < 0.6) {
+    if (flightLeft(5) + car.air.t > (crater ? 0.8 : 1.25) && Math.hypot(car.vel[0], car.vel[2]) > 10) { car.air.autoCine = car.air.filmed = true; startCine(); }
   }
   if (cine && cine.ground) {
     cine.t += realDt;
@@ -220,7 +220,34 @@ function updateCine(realDt) {
   timeK += (want - timeK) * (1 - Math.exp(-(want < timeK ? 10 : 4) * realDt));
 }
 
+// Animals in the shot while the car flies in slow motion: worth a multiplier (see styleOf). Each must be close
+// enough to notice, not hidden by the terrain, and stay in the frame for a quarter of a second.
+function filmPets(eye, target, dt) {
+  const a = car.air;
+  if (!a || !cine || cine.pet || cine.ground || a.landing !== undefined) return;
+  const f = norm(sub(target, eye)), r = norm([-f[2], 0, f[0]]), ty = Math.tan(25 * Math.PI / 180) * 0.95, tx = ty * window.innerWidth / window.innerHeight;
+  for (const p of pets) {
+    if (a.filmedPets && a.filmedPets.has(p)) continue;
+    const d = sub(p.pos, eye), z = d[0] * f[0] + d[1] * f[1] + d[2] * f[2];
+    if (z < 0.5 || z > 45) continue;
+    const x = d[0] * r[0] + d[2] * r[2], y = -d[0] * r[2] * f[1] + d[1] * (r[2] * f[0] - r[0] * f[2]) + d[2] * r[0] * f[1];   // y: along the camera's up
+    if (Math.abs(x) > tx * z || Math.abs(y) > ty * z) continue;
+    let hidden = false;
+    for (let i = 1; i < 12 && !hidden; i++) { const q = add(eye, scale(d, i / 12)); hidden = api.heightAt(q[0], q[2]) > q[1] + 0.3; }
+    if (hidden) continue;
+    if (!a.petTime) { a.petTime = new Map(); a.filmedPets = new Set(); }
+    const t = (a.petTime.get(p) || 0) + dt;
+    a.petTime.set(p, t);
+    if (t > 0.25) a.filmedPets.add(p);
+  }
+}
+
 export function camera(dt) {
+  const view = aim(dt);
+  if (view) filmPets(view.eye, view.target, dt);
+  return view;
+}
+function aim(dt) {
   if (state.mode === 'menu') return null;
   updateCine(dt);
   if (window.__camOverride) return window.__camOverride(car);   // debug: inspect the car from any angle

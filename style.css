@@ -92,7 +92,7 @@ canvas#scene { width: 100vw; height: 100vh; cursor: crosshair; }
 /* ---------------- Game HUD ---------------- */
 #hud { position: fixed; inset: 0; pointer-events: none; font-family: system-ui, sans-serif; }
 #hud[hidden], #overlay[hidden] { display: none; }
-.hud-top { position: absolute; top: 18px; left: 50%; transform: translateX(-50%); display: flex; gap: 28px; }
+.hud-top { position: absolute; top: 18px; left: calc(env(safe-area-inset-left) + 18px); display: flex; gap: 12px; }
 .hud-block { display: flex; flex-direction: column; align-items: center; min-width: 90px;
   padding: 6px 14px; background: rgba(10, 12, 18, 0.72); border-radius: 8px; color: #fff;
   font: 600 20px/1.2 ui-monospace, monospace; }
@@ -164,6 +164,7 @@ body.touch .hud-keys, body.touch #overlay .ov-keys { display: none; }
   background: rgba(10,12,18,0.6); color: #fff; font-size: 18px; }
 .t-menu { left: calc(env(safe-area-inset-left) + 14px); }
 .t-reset { left: calc(env(safe-area-inset-left) + 62px); }
+body.touch .hud-top { left: calc(env(safe-area-inset-left) + 114px); }   /* right of the menu and reset buttons */
 body.touch .hud-boost { bottom: 34px; width: 160px; }
 body.touch .hud-health { bottom: 18px; width: 220px; height: 9px; }
 body.touch #hudPopup { font-size: 24px; top: 24%; }
@@ -258,29 +259,22 @@ body.touch .dash-keys { display: none; }
 #fpsMeter.low { color: #ff6b5a; }
 
 /* Jump meter: under the score, only while flying and just after the landing */
-#jumpMeter { position: fixed; z-index: 5; top: 92px; left: 50%; transform: translateX(-50%) scale(0.92); min-width: 150px;
-  padding: 6px 16px 7px; border-radius: 10px; background: rgba(14, 16, 24, 0.72); border: 1px solid rgba(110, 170, 255, 0.35);
-  text-align: center; color: #e8eefc; opacity: 0; transition: opacity 0.18s, transform 0.18s; pointer-events: none; }
-#jumpMeter.on { opacity: 1; transform: translateX(-50%) scale(1); }
-#jumpMeter .jm-len { font: 800 30px/1.05 system-ui; font-variant-numeric: tabular-nums; color: #8fc4ff; }
-#jumpMeter .jm-len small { font-size: 15px; font-weight: 600; color: #9fb0cc; }
-#jumpMeter .jm-n { font-size: 42px; color: #ffd23f; font-variant-numeric: tabular-nums; }
-#jumpMeter .jm-sub { font: 600 11px system-ui; letter-spacing: 0.5px; color: #9fb0cc; margin-top: 1px; }
-#jumpMeter .jm-best { font: 500 10px system-ui; color: #7d8aa3; margin-top: 2px; }
+/* Jump counter: a column on the left edge, no box, so the view stays clear (distance, then the multipliers) */
+#jumpMeter { position: fixed; z-index: 5; left: calc(env(safe-area-inset-left) + 3vw); top: 50%; transform: translateY(-50%);
+  text-align: left; color: #e8eefc; text-shadow: 0 1px 6px rgba(0, 0, 0, 0.75); opacity: 0; transition: opacity 0.18s; pointer-events: none; }
+#jumpMeter.on { opacity: 1; }
+#jumpMeter .jm-len { font: 800 44px/1.05 system-ui; font-variant-numeric: tabular-nums; color: #8fc4ff; }
+#jumpMeter .jm-len span { display: block; }
+#jumpMeter .jm-len small { font-size: 22px; font-weight: 600; color: #9fb0cc; }
+#jumpMeter .jm-len .jm-n { font-size: 72px; line-height: 1; color: #ffd23f; }
+#jumpMeter .jm-len .jm-x { font-size: 24px; line-height: 1.25; color: #ffb27a; }
 #jumpMeter.done .jm-len { color: #7dffa8; }
-#jumpMeter.rec { border-color: rgba(255, 210, 63, 0.7); }
 #jumpMeter.rec .jm-len { color: #ffd23f; }
-#jumpMeter.fail .jm-len { color: #ff6b5e; }
-body.touch #jumpMeter { top: 74px; }
-/* Slow motion: a column on the left edge, no box, so the shot stays clear */
-#jumpMeter.side { left: calc(env(safe-area-inset-left) + 3vw); top: 50%; min-width: 0; padding: 0; transform: translateY(-50%);
-  background: none; border: 0; text-align: left; text-shadow: 0 1px 6px rgba(0, 0, 0, 0.75); transition: opacity 0.18s; }
-#jumpMeter.side .jm-len span { display: block; }
-#jumpMeter.side .jm-n { font-size: 72px; line-height: 1; }
-#jumpMeter.side .jm-len { font-size: 44px; }
-#jumpMeter.side .jm-len small { font-size: 22px; }
-#jumpMeter.side .jm-sub, #jumpMeter.side .jm-best { display: none; }   /* just the distance, then the multiplier */
-
+#jumpMeter.gone { transition: none; }
+/* a counter breaking like glass (shatter.js) */
+.glass { position: fixed; z-index: 6; perspective: 700px; pointer-events: none; }
+.glass > div { position: absolute; inset: 0; will-change: transform, opacity; }
+.glass svg { position: absolute; left: 0; top: 0; }
 /* day/night switch: fade to black, reload, fade back in */
 #fadeOverlay { position: fixed; inset: 0; background: #000; opacity: 0; pointer-events: none; z-index: 9999; transition: opacity 0.6s ease; }
 #fadeOverlay.on { opacity: 1; }

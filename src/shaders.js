@@ -63,14 +63,25 @@
     SKY.nightL.cover = Math.max(SKY.cover + 0.2, 0.66);
     if (NIGHT) SKY.sun = SKY.nightL.sun.slice();     // smoke self-shadow direction (baked in the fluid pass)
   }
-  // current blended lighting, written into the uniforms every frame
+  // current lighting, written into the uniforms every frame. nightK runs evenly from 0 (day) to 1 (night):
+  // the sun sinks and reddens, sets a little before the middle, and the moon rises over the second half
+  const DUSK = [
+    [0.36, { horizon: [0.66, 0.31, 0.16], zenith: [0.10, 0.13, 0.27], ambient: [0.125, 0.115, 0.17] }],      // sun on the horizon
+    [0.62, { horizon: [0.15, 0.10, 0.13], zenith: [0.018, 0.028, 0.075], ambient: [0.05, 0.055, 0.095] }],   // last light
+  ];
+  const mix3 = (a, b, t) => a.map((v, i) => v + (b[i] - v) * t);
+  const ramp = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
   SKY.lit = () => {
-    const k = SKY.nightK, s = k * k * (3 - 2 * k), D = SKY.dayL, Nn = SKY.nightL;
-    const m = (a, b) => a.map((v, i) => v + (b[i] - v) * s);
-    // the light swings across the sky from the sun to the moon, and dims through a short dusk in between
-    const sun = m(D.sun, Nn.sun), l = Math.hypot(sun[0], sun[1], sun[2]) || 1;
-    const dusk = 1 - 0.75 * Math.sin(Math.PI * s);
-    return { cover: D.cover + (Nn.cover - D.cover) * s, sun: sun.map((v) => v / l), sunCol: m(D.sunCol, Nn.sunCol).map((v) => v * dusk), horizon: m(D.horizon, Nn.horizon), zenith: m(D.zenith, Nn.zenith), ambient: m(D.ambient, Nn.ambient), k: s };
+    const k = SKY.nightK, D = SKY.dayL, N = SKY.nightL, keys = [[0, D], ...DUSK, [1, N]];
+    let i = 0; while (i < keys.length - 2 && k > keys[i + 1][0]) i++;
+    const [k0, A] = keys[i], [k1, B] = keys[i + 1], t = (k - k0) / (k1 - k0), at = (c) => mix3(A[c], B[c], t);
+    const moon = k > 0.5, S = moon ? N.sun : D.sun, top = Math.asin(S[1]), az = Math.atan2(S[2], S[0]);
+    const el = moon ? top + (-0.1 - top) * (1 - ramp(0.5, 1, k)) : top + (-0.09 - top) * (1 - Math.pow(1 - k / 0.5, 1.15));
+    const night = ramp(0.52, 0.95, k);
+    // no direct light while neither is up: that hides the switch from the sun's direction to the moon's
+    const sunCol = moon ? N.sunCol.map((v) => v * night) : mix3(D.sunCol, [1.5, 0.55, 0.16], ramp(top, 0.02, el)).map((v) => v * ramp(-0.06, 0.05, el));
+    return { cover: D.cover + (N.cover - D.cover) * ramp(0, 1, k), sun: [Math.cos(az) * Math.cos(el), Math.sin(el), Math.sin(az) * Math.cos(el)],
+      sunCol, horizon: at('horizon'), zenith: at('zenith'), ambient: at('ambient'), k: night };
   };
   window.SKY = SKY;
   const v3 = (a) => `vec3f(${f(a[0])}, ${f(a[1])}, ${f(a[2])})`;
@@ -421,9 +432,9 @@ fn varyKit(K0: Kit, a: f32, b: f32) -> Kit {
   K.L = K0.L * mix(0.8, 1.12, a);
   K.gap = K0.gap + K0.L - K.L;
   let banked = abs(K.tw) > 0.01;
-  K.cv = min(select(mix(0.19, 0.4, b), mix(0.22, 0.35, b), banked), 4.6 / (0.7 * K.L));
+  K.cv = min(select(mix(0.19, 0.4, b), mix(0.31, 0.38, b), banked), 4.6 / (0.7 * K.L));
   K.H = K.cv * 0.7 * K.L;
-  K.tw *= mix(1.15, 0.75, a);
+  if (banked) { K.tw = sign(K.tw) * atan(0.0123 * K.L / K.cv); }   // about a full roll at 32 m/s: the less time in the air, the more bank
   return K;
 }
 
@@ -588,22 +599,13 @@ fn jumpKit(u: f32, v0: f32, K: Kit) -> Ramp {
   let Hh = S * (K.L - Lt * 0.5);
   if (u < K.L) {
     if (u < Lt) { h = S * u * u / (2.0 * Lt); } else { h = S * Lt * 0.5 + S * (u - Lt); }
-    let tw = select(clamp(K.tw, -0.6, 0.6), K.tw, cork);
-    let t = u / K.L;
-    // the bank builds up mostly in the last part of the face (t^3), so the car leaves the lip with a
-    // clean roll rate instead of being tipped off the side early on
-    // smooth corkscrew: the bank eases in along the face (smoothstep) with a rounded cross-section
-    if (cork) {
-      // the bank comes in late and fast (roll rate at the lip is what spins the car), pivoting a
-      // quarter of the way from the low edge so the low side never digs below the ground
-      let b = smoothstep(0.25, 1.0, t);
-      h += (bankProfile(v, K.W) + K.W * 0.22 * sign(tw)) * tan(tw) * 0.67 * b * b;
-    } else if (tw != 0.0) { h += bankProfile(v, K.W) * tan(tw) * 0.67 * smoothstep(0.15, 1.0, t); }
+    // the bank comes in late and fast: it's the roll rate at the lip that rolls the car in the air
+    // (built up gently along the face, the suspension soaks it all up)
+    if (K.tw != 0.0) { h += bankProfile(v, K.W) * tan(K.tw) * 0.67 * pow(u / K.L, 10.0); }
   } else if (u < K.L + K.gap) {
     h = Hh * (1.0 - 0.14 * (u - K.L) / K.gap);
     // carry the twist past the lip and ease it out over the table: no cliff edge along the lip
-    let tw = select(clamp(K.tw, -0.6, 0.6), K.tw, cork);
-    if (tw != 0.0) { h += (bankProfile(v, K.W) + select(0.0, K.W * 0.22 * sign(tw), cork)) * tan(tw) * 0.67 * (1.0 - smoothstep(0.0, 12.0, u - K.L)); }
+    if (K.tw != 0.0) { h += bankProfile(v, K.W) * tan(K.tw) * 0.67 * (1.0 - smoothstep(0.0, 8.0, u - K.L)); }
   } else {
     let t = (u - K.L - K.gap) / K.Ld;
     h = Hh * 0.86 * (1.0 - t) * (1.0 - t);                       // steepest just past the knuckle, flat at the end
@@ -633,9 +635,9 @@ fn roadKit(k: i32) -> Kit {
   }
   if (rk >= 0.64 && rk < 0.72 && abs(k) > 1) { K = Kit(0.0, 1.3, 7.0, 0.0, 0.0, 10.0, 3.0, 0.0, 0.0, 7.0); }      // rollers
   if ((rk >= 0.72 && abs(k) > 1) || k == 2) {
-    // corkscrew: curves away from the road and banks hard to the outside of the curve (~29 deg)
+    // corkscrew: a longer twisted face, which rolls the car toward the road
     let away = slotSide(k) * select(-1.0, 1.0, hashI(vec2i(k, 6043)) < 0.75);
-    K = Kit(18.0, 2.6, 8.0, 0.3, -0.5 * away, 18.0, 5.0, away, 28.0, 15.0);
+    K = Kit(18.0, 2.6, 10.0, 0.3, -0.5 * away, 18.0, 0.0, away, 28.0, 15.0);
   }
   if (k == 0) { K = Kit(16.0, 3.6, 7.0, 0.3, 0.0, 22.0, 0.0, 0.0, 30.0, 12.0); }   // a big one just ahead of the start
   return varyKit(K, hashI(vec2i(k, 6101)), hashI(vec2i(k, 6103)));
@@ -1005,7 +1007,8 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
 struct Craters {
   count: vec4f,
   c: array<vec4f, 8>,   // x, z, radius of the rim's crest, current rim height (grows while forming)
-  k: array<vec4f, 8>,   // bowl depth / rim height, width of the outer slope
+  k: array<vec4f, 8>,   // bowl depth / rim height, width of the outer slope, twist, curl
+  d: array<vec4f, 8>,   // direction the car comes from (that side of the rim is shaped)
 };
 @group(0) @binding(0) var<uniform> C: Craters;
 @group(0) @binding(1) var<storage, read_write> H: array<f32>;
@@ -1040,6 +1043,16 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     if (r < cr.z) { let u = r / cr.z; p = -k.x + (1.0 + k.x) * u * u; }
     else { p = pow(saturate(1.0 - (r - cr.z) / k.y), 1.7); }        // steepest at the crest
     p *= 1.0 + 0.16 * n;
+    // The side facing the car has its own shape. Twisted: one side of the takeoff climbs higher than the
+    // other near the crest, which rolls the car. Curled: a lip that steepens at the very end, for height.
+    if (k.z != 0.0 || k.w != 0.0) {
+      let d = C.d[i].xy;
+      let lat = dot(q, vec2f(d.y, -d.x));
+      let face = smoothstep(0.0, 0.5, -dot(q, d) / max(length(q), 0.01)) * saturate(1.0 - (abs(lat) - 4.0) / 5.0);
+      var t = saturate(1.0 - (r - cr.z) / k.y);
+      t = pow(t, 6.0) * saturate(1.0 - (cr.z - r) / 1.5);
+      p += face * t * (k.z * clamp(lat, -4.0, 4.0) + k.w);
+    }
     h = mix(h, p * cr.w, 1.0 - smoothstep(cr.z + k.y * 0.64, cr.z + k.y, r));
   }
   H[idx] = clamp(h, -15.0, 6.0);
@@ -1160,6 +1173,124 @@ fn explosionLight(p: vec3f, n: vec3f, wrap: f32) -> vec3f {
     acc += L.w * ndl / (d2 + 9.0);
   }
   return acc * LIGHT_COLOR;
+}
+
+// Light from everything but the sun: blue from above, the warm glow of the horizon on the sun's side, and the
+// sunlit ground shining back up. Same overall level as a flat ambient, but it depends on where a face looks
+fn ambientLight(n: vec3f) -> vec3f {
+  let L = sunDir();
+  let s = dot(n.xz, normalize(L.xz + vec2f(1e-5, 0.0)));
+  let up = 0.5 + 0.5 * n.y;
+  let glow = G.sky3.xyz * 0.16 * (1.0 - abs(n.y) * 0.6) * (0.55 + 0.45 * s);
+  let ground = (G.sky1.xyz * max(L.y, 0.0) + G.sky2.xyz) * vec3f(0.24, 0.17, 0.105) * (1.0 - up);
+  return G.sky2.xyz * mix(0.2, 0.95, up) + glow + ground;
+}
+// Haze: thicker low down, blue is scattered sooner than red, and it glows toward the sun like the sky does
+fn aerial(c: vec3f, p: vec3f, dist: f32) -> vec3f {
+  let sd = max(dot((p - G.camPos) / max(dist, 1e-3), sunDir()), 0.0);
+  let air = G.sky3.xyz * 0.92 + G.sky1.xyz * (pow(sd, 60.0) * 0.12 + pow(sd, 6.0) * 0.07) * (1.0 - nightK());
+  let f = 1.0 - exp(-dist * 0.0007 * (1.0 + 0.3 * exp(-max(p.y, 0.0) * 0.02)) * vec3f(0.88, 1.0, 1.2));
+  return mix(c, air, f);
+}
+`;
+
+  // Sun shadows, shared by the ground, the grass, the rocks and the cars.
+  //  shadeTex: how much sun (x) and open sky (y) each spot of the terrain gets, worked out from the heightmap;
+  //            layer 0 is fine and close, layer 1 coarse and wide
+  //  objTex:   the scene seen from the sun around the car (cars, animals, loose parts)
+  const SUN = /* wgsl */ `
+struct SunMaps { vp: mat4x4f, near: vec4f, far: vec4f, obj: vec4f };   // near / far: centre xz, extent; obj: extent, depth range, 1 / size
+@group(1) @binding(0) var<uniform> SM: SunMaps;
+@group(1) @binding(1) var shadeTex: texture_2d_array<f32>;
+@group(1) @binding(2) var shadeSamp: sampler;
+@group(1) @binding(3) var objTex: texture_depth_2d;
+@group(1) @binding(4) var objSamp: sampler_comparison;
+fn terrainShade(xz: vec2f) -> vec2f {
+  let a = (xz - SM.near.xy) / SM.near.z;
+  let b = (xz - SM.far.xy) / SM.far.z;
+  let ea = max(abs(a.x), abs(a.y));
+  let eb = max(abs(b.x), abs(b.y));
+  var s = mix(textureSampleLevel(shadeTex, shadeSamp, b + 0.5, 1, 0.0).xy, vec2f(1.0), smoothstep(0.42, 0.49, eb));
+  if (ea < 0.495) { s = mix(textureSampleLevel(shadeTex, shadeSamp, a + 0.5, 0, 0.0).xy, s, smoothstep(0.44, 0.49, ea)); }
+  return s;
+}
+fn objUV(p: vec3f) -> vec3f { let q = SM.vp * vec4f(p, 1.0); return vec3f(q.x * 0.5 + 0.5, 0.5 - q.y * 0.5, q.z); }
+// how much of the area around p the object shadow map covers (0..1)
+fn objCover(p: vec3f) -> f32 { let q = abs(objUV(p).xy - 0.5); return 1.0 - smoothstep(0.44, 0.49, max(q.x, q.y)); }
+// Sharp where the object touches the ground, softer the further the shadow falls (the sun is a disc, not a point)
+fn objShadow(p: vec3f, n: vec3f) -> f32 {
+  let q = objUV(p + n * 0.03);
+  if (any(abs(q.xy - 0.5) > vec2f(0.495))) { return 1.0; }
+  let z = q.z - 0.00012;
+  let rot = fract(52.9829189 * fract(dot(floor(p.xz * 160.0), vec2f(0.06711056, 0.00583715)))) * 6.2831853;
+  let size = 1.0 / SM.obj.z;
+  var zb = 0.0; var nb = 0.0;
+  for (var i = 0; i < 10; i++) {
+    let r = sqrt((f32(i) + 0.5) / 10.0) * 0.42 / SM.obj.x;
+    let a = f32(i) * 2.39996 + rot;
+    let d = textureLoad(objTex, vec2i(clamp(q.xy + vec2f(cos(a), sin(a)) * r, vec2f(0.0), vec2f(0.999)) * size), 0);
+    if (d < z) { zb += d; nb += 1.0; }
+  }
+  if (nb < 0.5) { return 1.0; }
+  let soft = clamp((z - zb / nb) * SM.obj.y * 0.014, 0.018, 0.45) / SM.obj.x;
+  var s = 0.0;
+  for (var i = 0; i < 14; i++) {
+    let r = sqrt((f32(i) + 0.5) / 14.0) * soft;
+    let a = f32(i) * 2.39996 + rot;
+    s += textureSampleCompareLevel(objTex, objSamp, q.xy + vec2f(cos(a), sin(a)) * r, z);
+  }
+  return mix(1.0, s / 14.0, objCover(p));
+}
+// cheap version for grass blades
+fn objShadowFast(p: vec3f) -> f32 {
+  let q = objUV(p);
+  if (any(abs(q.xy - 0.5) > vec2f(0.49))) { return 1.0; }
+  let e = 0.05 / SM.obj.x;
+  return 0.25 * (textureSampleCompareLevel(objTex, objSamp, q.xy + vec2f(e, e), q.z - 0.0002) + textureSampleCompareLevel(objTex, objSamp, q.xy + vec2f(-e, e), q.z - 0.0002)
+    + textureSampleCompareLevel(objTex, objSamp, q.xy + vec2f(e, -e), q.z - 0.0002) + textureSampleCompareLevel(objTex, objSamp, q.xy - vec2f(e, e), q.z - 0.0002));
+}
+`;
+  // Works out shadeTex: marches from every spot toward the sun, and looks how high the land rises all around
+  const sunShade = HEIGHT + /* wgsl */ `
+struct Shade { c: vec4f, sun: vec4f };   // centre xz, extent, layer
+@group(0) @binding(0) var<uniform> U: Shade;
+@group(0) @binding(1) var<storage, read> H: array<f32>;
+@group(0) @binding(2) var<storage, read> B: array<f32>;
+@group(0) @binding(3) var outTex: texture_storage_2d_array<rgba8unorm, write>;
+fn land(xz: vec2f) -> f32 {
+  let q = xz - nearCenter();
+  if (U.c.w < 0.5 && max(abs(q.x), abs(q.y)) < HM_EXT * 0.5 - 1.0) { return sampleGrid(HDR, HM_N, HM_EXT, q) + craterDelta(xz); }
+  return sampleGrid(HDR + HM_N * HM_N, FAR_N, FAR_EXT, xz - farCenter());
+}
+@compute @workgroup_size(8, 8)
+fn main(@builtin(global_invocation_id) id: vec3u) {
+  let n = textureDimensions(outTex).xy;
+  if (any(id.xy >= n)) { return; }
+  let far = U.c.w > 0.5;
+  let xz = U.c.xy + ((vec2f(id.xy) + 0.5) / vec2f(n) - 0.5) * U.c.z;
+  let y = land(xz);
+  let L = U.sun.xyz;
+  let h = max(length(L.xz), 1e-4);
+  let d = L.xz / h;
+  let rise = L.y / h;
+  var sun = 1.0;
+  var t = select(0.4, 7.0, far);
+  let y0 = y + select(0.05, 0.6, far);
+  for (var i = 0; i < 38; i++) {
+    let gap = y0 + rise * t - land(xz + d * t);
+    sun = min(sun, saturate(gap / (0.035 * t + 0.02) + 0.5));      // the sun's disc sinks gradually behind the crest
+    if (sun <= 0.0) { break; }
+    t *= select(1.17, 1.12, far);
+  }
+  var sky = 0.0;
+  for (var a = 0; a < 8; a++) {
+    let dir = vec2f(cos(f32(a) * 0.7854 + 0.3), sin(f32(a) * 0.7854 + 0.3));
+    var up = 0.0;
+    var r = select(0.6, 8.0, far);
+    for (var i = 0; i < 5; i++) { up = max(up, (land(xz + dir * r) - y) / r); r *= 2.1; }
+    sky += 1.0 - up / sqrt(1.0 + up * up);
+  }
+  textureStore(outTex, vec2i(id.xy), i32(U.c.w), vec4f(sun, sky / 8.0, 0.0, 1.0));
 }
 `;
 
@@ -1394,7 +1525,7 @@ fn nightSky(dir: vec3f) -> vec3f {
   let sd = max(dot(dir, sunDir()), 0.0);
   let nk = nightK();
   if (nk > 0.0) { c += nightSky(dir) * nk; }
-  if (nk < 1.0) { c += G.sky1.xyz * (pow(sd, 2000.0) * 40.0 + pow(sd, 60.0) * 0.12 + pow(sd, 6.0) * 0.05) * (1.0 - nk); }
+  if (nk < 1.0) { c += G.sky1.xyz * (pow(sd, 2000.0) * 40.0 + pow(sd, 60.0) * 0.12 + pow(sd, 6.0) * 0.05) * pow(1.0 - nk, 6.0); }
 
   // Explosion light scattered in the air
   let count = i32(G.lightCount);
@@ -1610,7 +1741,7 @@ fn marchClouds(ro: vec3f, rd: vec3f, jitter: f32) -> vec4f {
 // Soft shadow of the cloud layer on the ground
 fn skyCloudShadow(p: vec3f) -> f32 {
   let sd = sunDir();
-  let pc = p + sd * ((CL_BOT + 350.0 - p.y) / sd.y);
+  let pc = p + sd * ((CL_BOT + 350.0 - p.y) / max(sd.y, 0.03));
   let d = cloudDensity(pc, false) + cloudDensity(pc + sd * 450.0, false);
   return mix(1.0, 0.3, saturate(d * 1.1));
 }
@@ -1652,7 +1783,7 @@ fn padAt(xz: vec2f) -> vec4f {
   return vec4f(0.0);
 }
 `;
-  const ground = COMMON + LIGHTING + HEIGHT + CLOUDS + TRACK + WAVE + SMOKE_SHADOW + PADS + /* wgsl */ `
+  const ground = COMMON + LIGHTING + SUN + HEIGHT + CLOUDS + TRACK + WAVE + SMOKE_SHADOW + PADS + /* wgsl */ `
 @group(0) @binding(0) var<uniform> G: Globals;
 @group(0) @binding(7) var noise3: texture_3d<f32>;
 @group(0) @binding(8) var rsamp: sampler;
@@ -1679,6 +1810,7 @@ fn tileAt(xz: vec2f) -> Tile {
   let i = floor(l);
   return Tile(fract(sin(vec2f(3.0, 7.0) * i) * 17.31), fract(sin(vec2f(3.0, 7.0) * (i + 1.0)) * 17.31), smoothstep(0.3, 0.7, l - i));
 }
+const SEE_FAR = 1.0;   // how far the costly relief reaches (phones: main.js lowers it)
 struct Mat { c: vec3f, h: f32, s: vec2f };   // colour ratio (mean 1), height 0..1, slope
 fn matHeight(k: i32, xz: vec2f, dx: vec2f, dy: vec2f, t: Tile) -> f32 {
   let q = 1.0 / MAT_SIZE[k];
@@ -1854,13 +1986,13 @@ fn pebbles(xz: vec2f, cellSize: f32) -> f32 {
   let p = in.world;
   let xz = p.xz;
   let dist = length(p - G.camPos);
-  let dxW = dpdx(xz);
-  let dyW = dpdy(xz);
+  let dxW = dpdx(xz) * 0.8;      // (a touch sharper than neutral: the edge smoothing pass takes care of the rest)
+  let dyW = dpdy(xz) * 0.8;
   let ramp = rampAt(xz);
   let rampX = dpdx(vec2f(ramp.v, ramp.u));
   let rampY = dpdy(vec2f(ramp.v, ramp.u));
   // Fade out high frequencies with distance (pixel footprint) to avoid shimmering
-  let fp = dist * 0.0015;
+  let fp = dist * 0.0009;
   let detail = 1.0 - smoothstep(0.02, 0.12, fp);
   let midDetail = 1.0 - smoothstep(0.15, 0.8, fp);
 
@@ -1883,6 +2015,7 @@ fn pebbles(xz: vec2f, cellSize: f32) -> f32 {
 
   // Normal: terrain shape + procedural micro relief (asphalt stays smooth)
   var N = terrainNormal(xz, max(0.3, dist * 0.009));   // wider taps far out: no sparkle on distant ramps
+  let Ng = N;                                          // the ground itself, without the small bumps
   let slope = 1.0 - N.y;
   if (detail > 0.0) {
     let mx = (gnoise(xz * 2.3) - 0.5) * detail;
@@ -2066,18 +2199,27 @@ fn pebbles(xz: vec2f, cellSize: f32) -> f32 {
   let toCam = normalize(G.camPos - p);
   // Relief you can look into: march the view ray through the height of the main layer (near the camera)
   var mxz = xz;
-  let reliefK = (1.0 - smoothstep(9.0, 20.0, dist)) * smoothstep(0.5, 0.9, w1);
+  let reliefK = (1.0 - smoothstep(22.0, 50.0, dist / SEE_FAR)) * smoothstep(0.5, 0.9, w1);
   let deep1 = MAT_DEEP[k1];
   if (reliefK > 0.0 && deep1 > 0.01) {
-    let into = -toCam.xz / max(toCam.y, 0.3) * deep1 * reliefK;
-    var prevGap = 1.0 - matHeight(k1, xz, dxW, dyW, tile);
-    var prevD = 0.0;
-    for (var i = 1; i <= 8; i++) {
-      let d = f32(i) / 8.0;
-      let gap = 1.0 - matHeight(k1, xz + into * d, dxW, dyW, tile) - d;
-      if (gap <= 0.0) { mxz = xz + into * mix(prevD, d, prevGap / max(prevGap - gap, 1e-4)); break; }
-      prevD = d; prevGap = gap; mxz = xz + into * d;
+    // depth is measured from the sloping ground, so on a wall facing the camera the ray goes nearly straight in
+    let into = -toCam.xz / max(dot(toCam, Ng) / Ng.y, 0.3) * deep1 * reliefK;
+    let n = clamp(ceil(length(into) / max(0.006, dist * 0.0009)), 5.0, 28.0);   // a step every 6 mm or so (more far away): no visible slices
+    var hitGap = 1.0 - matHeight(k1, xz, dxW, dyW, tile);
+    var lo = 0.0; var hi = 1.0; var loGap = hitGap;
+    for (var i = 1.0; i <= n; i += 1.0) {
+      let d = i / n;
+      hitGap = 1.0 - matHeight(k1, xz + into * d, dxW, dyW, tile) - d;
+      if (hitGap <= 0.0) { hi = d; break; }
+      lo = d; loGap = hitGap;
     }
+    // home in on the exact spot between the last two steps
+    for (var i = 0; i < 3; i++) {
+      let d = mix(lo, hi, clamp(loGap / max(loGap - hitGap, 1e-4), 0.1, 0.9));
+      let gap = 1.0 - matHeight(k1, xz + into * d, dxW, dyW, tile) - d;
+      if (gap <= 0.0) { hi = d; hitGap = gap; } else { lo = d; loGap = gap; }
+    }
+    mxz = xz + into * mix(lo, hi, saturate(loGap / max(loGap - hitGap, 1e-4)));
   }
   var mt = matAt(k1, mxz, dxW, dyW, tile);
   var rough = MAT_ROUGH[k1];
@@ -2092,28 +2234,36 @@ fn pebbles(xz: vec2f, cellSize: f32) -> f32 {
   }
   // Further out the fine grain averages away: the same photo stretched over tens of metres takes over
   let farK = smoothstep(12.0, 60.0, dist) * (1.0 - onRoad);
+  var bigRelief = vec2f(0.0);
+  var bigCavity = 1.0;
   if (farK > 0.0) {
     let q = 0.09 / MAT_SIZE[k1];
     let big = textureSampleGrad(matA, matSamp, xz * q, k1, dxW * q, dyW * q).rgb / MAT_MEAN[k1];
     mt.c *= mix(vec3f(1.0), big, farK * 0.6);
+    // ...with its bumps and hollows, so the land keeps catching the light all the way out
+    let bn = textureSampleGrad(matN, matSamp, xz * q, k1, dxW * q, dyW * q).xyz;
+    let bxy = bn.xy * 2.0 - 1.0;
+    bigRelief = vec2f(bxy.x, -bxy.y) / sqrt(max(1.0 - dot(bxy, bxy), 0.15)) * farK * 0.75 * (1.0 - smoothstep(250.0, 700.0, dist));
+    bigCavity = mix(1.0, 0.7 + 0.4 * smoothstep(0.1, 0.6, bn.z), farK);
   }
   let photo = mix(vec3f(1.0), min(mt.c, vec3f(3.5)), 1.0 - 0.35 * mGrass);
   albedo *= photo;
-  var relief = mt.s;
+  var relief = mt.s + bigRelief;
   // Stones and clods shade the ground right behind them when the sun is low
   var microSun = 1.0;
-  let shK = 1.0 - smoothstep(12.0, 28.0, dist);
+  let shK = 1.0 - smoothstep(35.0, 80.0, dist / SEE_FAR);
   if (shK > 0.0 && deep1 > 0.01) {
     let sd = sunDir();
-    let run = sd.xz / max(sd.y, 0.25) * deep1;
+    let run = sd.xz / max(dot(sd, Ng) / Ng.y, 0.25) * deep1;
     var occ = 0.0;
-    for (var i = 1; i <= 3; i++) {
-      let r = f32(i) * 0.14;
+    let jit = fract(52.9829189 * fract(dot(floor(in.pos.xy), vec2f(0.06711056, 0.00583715))));
+    for (var i = 0; i < 6; i++) {
+      let r = (f32(i) + 0.4 + 0.6 * jit) * 0.075;       // uneven starts, so the shadow edge doesn't band
       occ = max(occ, matHeight(k1, mxz + run * r, dxW, dyW, tile) - mt.h - r);
     }
     microSun = 1.0 - saturate(occ * 5.0) * 0.75 * shK * smoothstep(0.4, 0.8, w1);
   }
-  let cavity = mix(1.0, 0.62 + 0.38 * smoothstep(0.1, 0.55, mt.h), 1.0 - smoothstep(20.0, 60.0, dist));
+  let cavity = mix(1.0, 0.62 + 0.38 * smoothstep(0.1, 0.55, mt.h), 1.0 - smoothstep(60.0, 160.0, dist)) * bigCavity;
 
   // Tire prints: per-pixel displacement (POM) near the camera
   var printSun = 1.0;
@@ -2276,15 +2426,20 @@ fn pebbles(xz: vec2f, cellSize: f32) -> f32 {
   }
 
   // Lighting: sun (with smoke shadows), sky ambient, explosion light
-  let ao = mix(1.0, 0.75, saturate(-h * 0.25)) * cavity;
-  let sunLit = G.sky1.xyz * max(dot(N, sunDir()), 0.0) * cloudShadow(p) * in.bigV.x * printSun * microSun;
+  let land = terrainShade(xz);
+  let inMap = objCover(p);
+  let blob = carShade;
+  carShade = mix(blob, 1.0, inMap);                    // real shadows near the car, soft blobs further away
+  let sunVisible = land.x * objShadow(p, vec3f(0.0, 1.0, 0.0));
+  let ao = cavity * land.y * mix(1.0, blob, 0.75 * inMap);        // under a car the sky is hidden too
+  let sunLit = G.sky1.xyz * max(dot(N, sunDir()), 0.0) * cloudShadow(p) * in.bigV.x * printSun * microSun * sunVisible;
   // Sun sheen (GGX): asphalt, clay plates and wet mud catch the light when you look toward the sun
   let H = normalize(toCam + sunDir());
   let al2 = pow(rough, 4.0);
   let nh = saturate(dot(N, H));
   let dg = nh * nh * (al2 - 1.0) + 1.0;
   let spec = sunLit * al2 / (dg * dg) * 0.25 * (0.04 + 0.96 * pow(1.0 - saturate(dot(toCam, H)), 5.0)) / max(max(dot(N, toCam), dot(N, sunDir())), 0.15);
-  var light = sunLit + G.sky2.xyz * (0.55 + 0.45 * N.y) * ao;
+  var light = sunLit + ambientLight(N) * ao;
   light += explosionLight(p, N, 0.0);
   // turbo pad: just road paint, worn chevrons pointing at the ramp with an edge line
   let pad = padAt(xz);
@@ -2324,7 +2479,7 @@ fn pebbles(xz: vec2f, cellSize: f32) -> f32 {
     let film = smoothstep(0.35, 0.8, gnoise(xz * 1.3 + vec2f(t * 0.02, 0.0)) * 0.7 + gnoise(xz * 5.0) * 0.3);
     let fres = (0.02 + 0.98 * pow(1.0 - saturate(dot(Nw, V)), 5.0)) * 0.5 * (1.0 - 0.75 * film);
     let R = reflect(-V, Nw);
-    let sunVis = cloudShadow(p) * in.bigV.x;
+    let sunVis = cloudShadow(p) * in.bigV.x * sunVisible;
     var refl = mix(G.sky3.xyz * 0.8, G.sky4.xyz * 0.95, pow(saturate(R.y), 0.5));
     // reflected clouds: where the reflected ray meets the cloud layer
     if (R.y > 0.04) {
@@ -2363,10 +2518,7 @@ fn pebbles(xz: vec2f, cellSize: f32) -> f32 {
   }
   c += warnE;
 
-  // Aerial perspective: distance haze, thicker low down
-  let fog = 1.0 - exp(-dist * 0.0007 * (1.0 + 0.3 * exp(-max(p.y, 0.0) * 0.02)));
-  c = mix(c, G.sky3.xyz * 0.92, fog);
-  return vec4f(c, 1.0);
+  return vec4f(aerial(c, p, dist), 1.0);
 }
 `;
 
@@ -2493,7 +2645,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   blades[idx] = Blade(vec4f(p, hgt), vec4f(fract(tuft.z * 3.7 + (r2 - 0.5) * 0.75 + 1.0) * 6.2831853, gc.y, cloudShadow(p) * skyCloudShadow(p), width), vec4f(burn, flat, r1, tuft.z), vec4f(laidAt(xz, r5), 0.0, 0.0));
 }
 `;
-  const grassDraw = COMMON + LIGHTING + GRASS + /* wgsl */ `
+  const grassDraw = COMMON + LIGHTING + SUN + GRASS + /* wgsl */ `
 @group(0) @binding(0) var<uniform> G: Globals;
 @group(0) @binding(11) var<storage, read> blades: array<Blade>;
 struct VO {
@@ -2505,6 +2657,7 @@ struct VO {
   @location(4) base: vec3f,
   @location(5) fire: vec3f,
   @location(6) @interpolate(flat) k: vec4f,     // sun, height, random, dryness
+  @location(7) sky: f32,                        // how much open sky it sees
 };
 fn whash(p: vec2f) -> f32 { return fract(sin(dot(p, vec2f(127.1, 311.7))) * 43758.5453); }
 fn wnoise(p: vec2f) -> f32 {   // smooth value noise for the wind gust field
@@ -2669,7 +2822,9 @@ fn wnoise(p: vec2f) -> f32 {   // smooth value noise for the wind gust field
   o.across = ac;
   o.base = base;
   o.fire = explosionLight(pos, normalize(vec3f(nf.x, abs(nf.y) + 0.4, nf.z)), 0.6);
-  o.k = vec4f(bl.b.z, H, rnd, dry);
+  let land = terrainShade(root.xz);
+  o.k = vec4f(bl.b.z * land.x * objShadowFast(pos), H, rnd, dry);
+  o.sky = land.y;
   return o;
 }
 @fragment fn fs(in: VO, @builtin(front_facing) ff: bool) -> @location(0) vec4f {
@@ -2707,17 +2862,15 @@ fn wnoise(p: vec2f) -> f32 {   // smooth value noise for the wind gust field
   let fres = 0.04 + 0.96 * pow(1.0 - saturate(dot(hv, V)), 5.0);
   let spec = pow(saturate(dot(n, hv)), 28.0) * (0.25 + fres) * 0.5 * (1.0 - 0.7 * in.k.w) * smoothstep(0.1, 0.6, t);
   var c = sun * (base * (saturate(nl) * 0.85 + 0.2) + trans + vec3f(spec * 0.35))
-        + base * G.sky2.xyz * (0.6 + 0.4 * n.y) * ao * 1.1 + base * in.fire * (0.4 + 0.6 * ao);
-  let fog = 1.0 - exp(-dist * 0.0007 * (1.0 + 0.3 * exp(-max(in.world.y, 0.0) * 0.02)));
-  c = mix(c, G.sky3.xyz * 0.92, fog);
-  return vec4f(c, 1.0);
+        + base * ambientLight(n) * ao * in.sky * 1.1 + base * in.fire * (0.4 + 0.6 * ao);
+  return vec4f(aerial(c, in.world, dist), 1.0);
 }
 `;
 
   // ---------------------------------------------------------------------------
   // Photoscanned rocks, sitting in the ground they stand on: soil gathered at the foot, dust on the top faces,
   // a dark wet band where they stand in water
-  const rocks = COMMON + LIGHTING + HEIGHT + CLOUDS + SMOKE_SHADOW + /* wgsl */ `
+  const rocks = COMMON + LIGHTING + SUN + HEIGHT + CLOUDS + SMOKE_SHADOW + /* wgsl */ `
 @group(0) @binding(0) var<uniform> G: Globals;
 struct Rock { model: mat4x4f, tint: vec4f, k: vec4f };     // tint: soil colour + texture layer; k: radius on the ground, height above it, ground y, scale
 @group(0) @binding(1) var<storage, read> rk: array<Rock>;
@@ -2782,9 +2935,12 @@ struct VO {
   ao *= mix(0.45, 1.0, smoothstep(-0.02, 0.55 * r.k.w + 0.05, in.k.x));
   let L = sunDir();
   let nl = saturate(dot(n, L)) * smoothstep(-0.12, 0.12, dot(N0, L));
-  let sun = G.sky1.xyz * in.k.z;
-  let bounce = r.tint.rgb * 0.35 * (G.sky1.xyz * L.y * in.k.z + G.sky2.xyz) * saturate(0.5 - 0.5 * n.y);
-  var c = albedo * (sun * nl + G.sky2.xyz * (0.6 + 0.4 * n.y) * ao + bounce * ao + explosionLight(in.world, n, 0.15));
+  let land = terrainShade(in.world.xz);
+  let lit = in.k.z * land.x * objShadow(in.world, N0);
+  ao *= mix(1.0, land.y, 0.7);
+  let sun = G.sky1.xyz * lit;
+  let bounce = r.tint.rgb * 0.35 * (G.sky1.xyz * L.y * lit + G.sky2.xyz) * saturate(0.5 - 0.5 * n.y);
+  var c = albedo * (sun * nl + ambientLight(n) * ao + bounce * ao + explosionLight(in.world, n, 0.15));
   if (nightK() > 0.0) { c += albedo * (headlight(in.world, n, G.carShadow) + headlight(in.world, n, G.carShadow2)) * nightK(); }
   let hv = normalize(L + V);
   let m = rough * rough; let nh = saturate(dot(n, hv));
@@ -2793,8 +2949,7 @@ struct VO {
   c += sun * nl * min(m * m / (3.14159 * dd * dd), 12.0) * fres * 0.25 / max(0.25, m);
   let rv = reflect(-V, n);
   c += mix(G.sky3.xyz * 0.6, G.sky4.xyz, saturate(rv.y)) * (0.04 + 0.5 * pow(1.0 - saturate(dot(n, V)), 5.0)) * ao * mix(0.12, 1.0, wet);
-  c = mix(c, G.sky3.xyz * 0.92, 1.0 - exp(-dist * 0.0007 * (1.0 + 0.3 * exp(-max(in.world.y, 0.0) * 0.02))));
-  return vec4f(c, 1.0);
+  return vec4f(aerial(c, in.world, dist), 1.0);
 }
 
 // Shadow: a small grid draped over the ground. Sharp at the foot, softer towards the tip, plus the dark
@@ -3250,13 +3405,48 @@ fn shockRing(uv: vec2f) -> vec4f {
   return vec4f(clamp(off, vec2f(-0.03), vec2f(0.03)) * smoothstep(0.0, 0.08, min(e.x, e.y)), dust, line);
 }
 
-fn aces(x: vec3f) -> vec3f {
-  return saturate((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14));
+// Film response (AgX, after Troy Sobotka; curve fit by Benjamin Wrensch): bright colours fade to white the way
+// film does instead of turning into flat neon. Returns display values, already gamma-encoded
+fn film(x: vec3f) -> vec3f {
+  let inM = mat3x3f(0.842479062253094, 0.0423282422610123, 0.0423756549057051, 0.0784335999999992, 0.878468636469772, 0.0784336,
+    0.0792237451477643, 0.0791661274605434, 0.879142973793104);
+  let outM = mat3x3f(1.19687900512017, -0.0528968517574562, -0.0529716355144438, -0.0980208811401368, 1.15190312990417, -0.0980434501171241,
+    -0.0990297440797205, -0.0989611768448433, 1.15107367264116);
+  let v = saturate((log2(max(inM * x, vec3f(1e-10))) + 12.47393) / 16.5);
+  let v2 = v * v; let v4 = v2 * v2;
+  var c = 15.5 * v4 * v2 - 40.14 * v4 * v + 31.96 * v4 - 6.868 * v2 * v + 0.4298 * v2 + 0.1191 * v - 0.00232;
+  c = pow(max(c, vec3f(0.0)), vec3f(1.42));                               // a little more contrast and colour
+  c = mix(vec3f(dot(c, vec3f(0.2126, 0.7152, 0.0722))), c, 1.3);
+  return saturate(outM * c);
+}
+
+// Smooths staircase edges: finds which way an edge runs from the brightness around, and averages along it
+// (after Timothy Lottes' FXAA). Works on compressed values, or a bright pixel would swallow its neighbours
+fn squash(c: vec3f) -> vec3f { return c / (1.0 + max(c.r, max(c.g, c.b))); }
+fn unsquash(c: vec3f) -> vec3f { return c / max(1.0 - max(c.r, max(c.g, c.b)), 1e-3); }
+fn tap(uv: vec2f) -> vec3f { return squash(textureSampleLevel(hdr, samp, uv, 0.0).rgb); }
+fn lum(c: vec3f) -> f32 { return sqrt(dot(c, vec3f(0.299, 0.587, 0.114))); }
+fn smoothEdges(uv: vec2f) -> vec3f {
+  let px = 1.0 / vec2f(textureDimensions(hdr));
+  let m = tap(uv);
+  let lm = lum(m);
+  let nw = lum(tap(uv + vec2f(-1.0, -1.0) * px)); let ne = lum(tap(uv + vec2f(1.0, -1.0) * px));
+  let sw = lum(tap(uv + vec2f(-1.0, 1.0) * px)); let se = lum(tap(uv + vec2f(1.0, 1.0) * px));
+  let lo = min(lm, min(min(nw, ne), min(sw, se)));
+  let hi = max(lm, max(max(nw, ne), max(sw, se)));
+  if (hi - lo < max(0.035, hi * 0.11)) { return unsquash(m); }
+  var d = vec2f(-((nw + ne) - (sw + se)), (nw + sw) - (ne + se));
+  let k = 1.0 / (min(abs(d.x), abs(d.y)) + max((nw + ne + sw + se) * 0.03125, 0.0078));
+  d = clamp(d * k, vec2f(-8.0), vec2f(8.0)) * px;
+  let a = 0.5 * (tap(uv - d / 6.0) + tap(uv + d / 6.0));
+  let b = a * 0.5 + 0.25 * (tap(uv - d * 0.5) + tap(uv + d * 0.5));
+  let lb = lum(b);
+  return unsquash(select(b, a, lb < lo || lb > hi));
 }
 
 @fragment fn fs(in: FSOut) -> @location(0) vec4f {
   let wave = shockRing(in.uv);
-  var c = textureSampleLevel(hdr, samp, in.uv + wave.xy, 0.0).rgb;
+  var c = smoothEdges(in.uv + wave.xy);
   c = mix(c, vec3f(0.62, 0.52, 0.4) * mix(1.0, 0.12, nightK()), wave.z * 0.15) * (1.0 + 0.3 * wave.z) * (1.0 - 0.3 * wave.w);
   // Boost speed effect: radial zoom blur toward the edges (center stays sharp). No chromatic aberration:
   // splitting red and blue off the blurred image left coloured ghost edges around bright things.
@@ -3276,18 +3466,17 @@ fn aces(x: vec3f) -> vec3f {
   }
   c += textureSampleLevel(bloomTex, samp, in.uv, 0.0).rgb * G.params.y;
   c *= G.params.x;
-  c = aces(c);
   let v = in.uv - 0.5;
-  c *= 1.0 - dot(v, v) * 0.7;
+  c *= 1.0 - dot(v, v) * 0.6;
+  c = film(c * mix(1.75, 1.05, nightK()));
   let n = fract(sin(dot(in.pos.xy + fract(G.time) * 61.0, vec2f(12.9898, 78.233))) * 43758.5453);
-  c = pow(max(c, vec3f(0.0)), vec3f(1.0 / 2.2));
   c += (n - 0.5) * (2.0 / 255.0);
   return vec4f(c, 1.0);
 }
 `;
 
   // Lit meshes (car, falling bombs): instanced boxes / cylinders
-  const mesh = COMMON + LIGHTING + /* wgsl */ `
+  const mesh = COMMON + LIGHTING + SUN + /* wgsl */ `
 @group(0) @binding(0) var<uniform> G: Globals;
 struct Inst { model: mat4x4f, color: vec4f, emissive: vec4f };   // color.w = glossiness
 @group(0) @binding(1) var<storage, read> inst: array<Inst>;
@@ -3507,21 +3696,26 @@ struct VO {
     gloss *= 1.0 - grime * 0.8 - chip * 0.5;
   }
   let ndl = max(dot(n, L), 0.0);
-  var c = albedo * (G.sky1.xyz * ndl + G.sky2.xyz * (0.6 + 0.4 * n.y));
+  let land = mix(terrainShade(in.world.xz), vec2f(1.0), saturate(G.sky2.w * 0.5));     // (above the ground's shadow once it flies)
+  let sunCol = G.sky1.xyz * land.x * objShadow(in.world, n);
+  var c = albedo * (sunCol * ndl + ambientLight(n) * land.y);
   c += albedo * explosionLight(in.world, n, 0.0);
   // Clear-coat: sun highlight + sky reflection with Fresnel
   let hv = normalize(L + v);
   let spec = pow(max(dot(n, hv), 0.0), 40.0) * ndl;
   let fres = pow(1.0 - max(dot(n, v), 0.0), 5.0);
   let r = reflect(-v, n);
-  let skyRefl = mix(G.sky3.xyz * 0.5, G.sky4.xyz, saturate(r.y)) * (0.015 + 0.18 * fres);
-  c += (G.sky1.xyz * spec * 0.12 + skyRefl) * gloss;   // satin, not mirror
+  // the paint mirrors the sky above the horizon and the ground below it
+  let gnd = vec3f(0.24, 0.17, 0.105) * (G.sky1.xyz * max(L.y, 0.0) * land.x + G.sky2.xyz);
+  let env = mix(gnd, mix(G.sky3.xyz * 0.8, G.sky4.xyz, pow(saturate(r.y), 0.5)), smoothstep(-0.06, 0.06, r.y));
+  c += (sunCol * spec * 0.16 + env * land.y * (0.025 + 0.24 * fres)) * gloss;   // satin, not mirror
   if (!glassEmitOff) { c += I.emissive.rgb; }
   let dist = length(in.world - G.camPos);
-  c = mix(c, G.sky3.xyz * 0.92, 1.0 - exp(-dist * 0.0007));
-  return vec4f(c, 1.0);
+  return vec4f(aerial(c, in.world, dist), 1.0);
 }
 `;
 
-  window.SHADERS = { simulate, sky, ground, crater, rut, skid, print, shiftT, bake, shiftH, shift3D, mesh, particles, plume, rocks, waves, shiftW, grassBuild, grassDraw, bloom, composite, lib: { COMMON, LIGHTING, FULLSCREEN_VS, CLOUDS, HEIGHT } };
+  // the meshes as the sun sees them (depth only)
+  const meshShadow = mesh.split('// Soft additive glow tube')[0].replaceAll('o.pos = G.viewProj *', 'o.pos = SM.vp *');
+  window.SHADERS = { sunShade, meshShadow, simulate, sky, ground, crater, rut, skid, print, shiftT, bake, shiftH, shift3D, mesh, particles, plume, rocks, waves, shiftW, grassBuild, grassDraw, bloom, composite, lib: { COMMON, LIGHTING, FULLSCREEN_VS, CLOUDS, HEIGHT } };
 })();
