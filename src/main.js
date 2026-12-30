@@ -658,7 +658,7 @@
   const shadeTexture = device.createTexture({ size: [SHADE_N, SHADE_N, 2], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING });
   const objDepth = device.createTexture({ size: [OBJ_N, OBJ_N], format: 'depth32float', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT });
   const objDepthView = objDepth.createView();
-  const sunU = new Float32Array(28);
+  const sunU = new Float32Array(28 + 128), sunMask = new Uint32Array(sunU.buffer, 28 * 4, 128);
   const sunBuf = device.createBuffer({ size: sunU.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   const objSampler = device.createSampler({ compare: 'less', magFilter: 'linear', minFilter: 'linear' });
   const sunBG = (pipeline) => device.createBindGroup({ layout: pipeline.getBindGroupLayout(1), entries: [
@@ -688,14 +688,36 @@
       break;
     }
   }
+  // Marks the cells of the sun's view that hold an object (its bounding box, plus the reach of the shadow blur),
+  // see objEmpty in shaders.js. Must never miss one: when in doubt, the box is made larger
+  function maskObjects(draws) {
+    sunMask.fill(0);
+    const N = 64, reach = (0.42 + 3 * OBJ_EXT / OBJ_N) / OBJ_EXT;
+    const dent = dentReach * Math.hypot(dentU[196], dentU[197], dentU[198]);
+    for (const d of draws) {
+      const r = meshes.ranges[d.key];
+      if (!r || d.glow) continue;
+      const m = d.m, [bx, by, bz, hx, hy, hz] = r.box, more = reach + (Math.abs(d.emit[3]) > 0.4 ? dent / OBJ_EXT : 0);
+      const lo = [0, 0], hi = [0, 0];
+      for (let k = 0; k < 2; k++) {
+        const a = sunU[k], b = sunU[4 + k], c = sunU[8 + k];
+        const ex = a * m[0] + b * m[1] + c * m[2], ey = a * m[4] + b * m[5] + c * m[6], ez = a * m[8] + b * m[9] + c * m[10];
+        const at = (ex * bx + ey * by + ez * bz + a * m[12] + b * m[13] + c * m[14] + sunU[12 + k]) * (k ? -0.5 : 0.5) + 0.5;
+        const half = (Math.abs(ex) * hx + Math.abs(ey) * hy + Math.abs(ez) * hz) * 0.5 + more;
+        lo[k] = Math.max(0, Math.floor((at - half) * N)); hi[k] = Math.min(N - 1, Math.floor((at + half) * N));
+      }
+      for (let y = lo[1]; y <= hi[1]; y++) for (let x = lo[0]; x <= hi[0]; x++) sunMask[y * 2 + (x >> 5)] |= 1 << (x & 31);
+    }
+  }
   // The sun's view: a box around the car, looking along the light, moved by whole texels so edges don't crawl
-  function sunView(sun, at) {
+  function sunView(sun, at, draws) {
     const z = sun, l = Math.hypot(z[0], z[2]) || 1, x = [z[2] / l, 0, -z[0] / l], y = [z[1] * x[2], z[2] * x[0] - z[0] * x[2], -z[1] * x[0]];
     const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2], tx = OBJ_EXT / OBJ_N, s = 2 / OBJ_EXT, d = 1 / OBJ_RANGE;
     const cx = Math.round(dot(x, at) / tx) * tx, cy = Math.round(dot(y, at) / tx) * tx, cz = dot(z, at);
     sunU.set([x[0] * s, y[0] * s, -z[0] * d, 0, x[1] * s, y[1] * s, -z[1] * d, 0, x[2] * s, y[2] * s, -z[2] * d, 0, -cx * s, -cy * s, cz * d + 0.4, 1]);
     const a = shade[0].c || [0, 0], b = shade[1].c || [0, 0];
     sunU.set([a[0], a[1], HM_EXT, 0, b[0], b[1], SHADE_FAR, 0, OBJ_EXT, OBJ_RANGE, 1 / OBJ_N, 0], 16);
+    maskObjects(draws);
     device.queue.writeBuffer(sunBuf, 0, sunU);
   }
 
@@ -880,6 +902,12 @@
     for (const [b, c] of tint) col.set(c, b * 3);
     const out = new Float32Array(nv * 9);
     for (let k = 0; k < nv; k++) { for (let c = 0; c < 6; c++) out[k * 9 + c] = v[k * 6 + c]; out[k * 9 + 6] = col[k * 3]; out[k * 9 + 7] = col[k * 3 + 1]; out[k * 9 + 8] = col[k * 3 + 2]; }
+    // bounding box of each mesh: centre, half size
+    for (const k in ranges) {
+      const r = ranges[k], lo = [1e9, 1e9, 1e9], hi = [-1e9, -1e9, -1e9];
+      for (let i = r.first; i < r.first + r.count; i++) for (let c = 0; c < 3; c++) { const q = v[(idx[i] + r.base) * 6 + c]; if (q < lo[c]) lo[c] = q; if (q > hi[c]) hi[c] = q; }
+      r.box = [...lo.map((q, c) => (q + hi[c]) / 2), ...lo.map((q, c) => (hi[c] - q) / 2)];
+    }
     return { vertices: out, indices: new Uint32Array(idx), ranges };
   }
   const meshes = buildMeshes();
@@ -933,6 +961,7 @@
   const dentU = new Float32Array(4 + 24 * 8 + 32);   // + body matrix and its inverse (underbody plates)
   const dentBuf = device.createBuffer({ size: dentU.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   device.queue.writeBuffer(dentBuf, 0, dentU);
+  let dentReach = 0;   // the furthest the dents can move a point of the body (mesh space): those that overlap add up
   function setDents(list, damage = 0) {   // [{ c: [x,y,z], r, k: [x,y,z] }] in body-mesh space; damage 0..1
     dentU.fill(0);
     dentU[1] = damage;
@@ -941,6 +970,12 @@
     for (let i = 0; i < n; i++) {
       dentU.set([...list[i].c, list[i].r], 4 + i * 4);
       dentU.set([...list[i].k, 0], 4 + 96 + i * 4);
+    }
+    dentReach = 0;
+    for (let i = 0; i < n; i++) {
+      let sum = 0;
+      for (let j = 0; j < n; j++) if (Math.hypot(...list[i].c.map((q, c) => q - list[j].c[c])) < list[i].r + list[j].r) sum += Math.hypot(...list[j].k);
+      dentReach = Math.max(dentReach, sum);
     }
     device.queue.writeBuffer(dentBuf, 0, dentU, 0, 4 + 24 * 8);
   }
@@ -1915,7 +1950,22 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
     scratch[o + 12] = cool; scratch[o + 13] = buoy; scratch[o + 14] = drag; scratch[o + 15] = grow;
   }
 
+  // When the last particle of each group of 256 dies, on the simulation's clock: groups where nothing
+  // can be alive any more are neither moved nor drawn
+  const partEnd = new Float64Array(MAX_PARTICLES / 256);
+  let partClock = 0;
+  function liveParticles() {   // [first, end[ in groups
+    let a = 0, b = partEnd.length;
+    while (b > 0 && partEnd[b - 1] < partClock) b--;
+    while (a < b && partEnd[a] < partClock) a++;
+    return [a, b];
+  }
+
   function flushSpawns() {
+    for (let i = 0; i < scratchCount; i++) {
+      const g = ((ring + i) % MAX_PARTICLES) >> 8, end = partClock + scratch[i * PARTICLE_FLOATS + 3] + 0.5;
+      if (end > partEnd[g]) partEnd[g] = end;
+    }
     let start = 0;
     while (start < scratchCount) {
       const n = Math.min(scratchCount - start, MAX_PARTICLES - ring);
@@ -2718,6 +2768,8 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
   function renderFrame(dt) {
     flushSpawns();
     writeUniforms(dt);
+    const [partA, partB] = liveParticles();
+    partClock += dt;
 
     const sunNow = window.SKY.lit().sun, carNow = game && game.carFluid(), sunAt = carNow ? carNow.pos : camPos;
     const draws = game ? game.instances().slice(0, MAX_INST) : [];
@@ -2750,7 +2802,7 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
       cp.dispatchWorkgroups(HM_N / 16, HM_N / 16);
     }
     stepShade(cp, sunNow, sunAt);
-    sunView(sunNow, sunAt);
+    sunView(sunNow, sunAt, draws);
     stampPrints(cp);
     stepWaves(cp, dt);
     if (!SKIP.grass && grassBuildBG) {
@@ -2768,10 +2820,10 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
       cp.dispatchWorkgroups(HM_N / 16, HM_N / 16);
       rutCount = 0;
     }
-    if (!SKIP.particles) {
+    if (!SKIP.particles && partB) {
       cp.setPipeline(simPipeline);
       cp.setBindGroup(0, simBG);
-      cp.dispatchWorkgroups(Math.ceil(MAX_PARTICLES / 256));
+      cp.dispatchWorkgroups(partB);
     }
 
     cp.end();
@@ -2912,11 +2964,11 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
       depthStencilAttachment: { view: targets.depthView, depthLoadOp: 'load', depthStoreOp: 'store' },
       timestampWrites: tw('composite vol + particles'),
     });
-    if (!SKIP.particleDraw) {
+    if (!SKIP.particleDraw && partB > partA) {
       pp.setPipeline(particlePipeline);
       pp.setBindGroup(0, particleBG);
       pp.setBindGroup(1, targets.particleVolBG);
-      pp.draw(6, MAX_PARTICLES);
+      pp.draw(6, (partB - partA) * 256, 0, partA * 256);
     }
     pp.end();
 

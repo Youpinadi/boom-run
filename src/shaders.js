@@ -167,11 +167,15 @@ fn gnoise(p: vec2f) -> f32 {
   let i = vec2i(floor(p));
   let f = fract(p);
   let u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
-  let a = hashI(i);
-  let b = hashI(i + vec2i(1, 0));
-  let c = hashI(i + vec2i(0, 1));
-  let d = hashI(i + vec2i(1, 1));
-  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+  // hashI of the four corners at once: they share the multiplications of their coordinates
+  let x = u32(i.x) * 1597334673u; let x1 = x + 1597334673u;
+  let y = u32(i.y) * 3812015801u; let y1 = y + 3812015801u;
+  var h = (vec4u(x, x1, x, x1) ^ vec4u(y, y, y1, y1)) ^ vec4u(${TERRAIN.hseed}u);
+  h = h * 747796405u + 2891336453u;
+  h = ((h >> ((h >> vec4u(28u)) + 4u)) ^ h) * 277803737u;
+  h = (h >> vec4u(22u)) ^ h;
+  let c = vec4f(h) / 4294967295.0;
+  return mix(mix(c.x, c.y, u.x), mix(c.z, c.w, u.x), u.y);
 }
 // fBm with a rotation between octaves so no grid alignment survives
 fn fbm(p: vec2f, octaves: i32) -> f32 {
@@ -311,12 +315,13 @@ fn grassCover(xz: vec2f, slope: f32, o: i32) -> vec2f {
   return grassCoverS(xz, slope, o, smoothstep(0.48, 0.72, fbm(xz * 0.018 + vec2f(40.0, 2.0), min(o, 4))));
 }
 fn grassCoverS(xz: vec2f, slope: f32, o: i32, mSand: f32) -> vec2f { return grassCoverB(xz, slope, o, mSand, biome(xz)); }
-fn grassCoverB(xz: vec2f, slope: f32, o: i32, mSand: f32, bm: vec4f) -> vec2f {
+fn grassCoverB(xz: vec2f, slope: f32, o: i32, mSand: f32, bm: vec4f) -> vec2f { return grassCoverR(xz, slope, o, mSand, bm, abs(roadSD(xz))); }
+fn grassCoverR(xz: vec2f, slope: f32, o: i32, mSand: f32, bm: vec4f, rd: f32) -> vec2f {
   // smaller, denser patches: higher frequency, sharper edge
   let grassN = fbm(xz * 0.21 + vec2f(90.0, 15.0), o);
   let thr = 0.5 - bm.w * 0.12;                                   // meadows: bigger patches
   let m = smoothstep(thr, thr + 0.08, grassN) * (1.0 - smoothstep(0.2, 0.5, mSand)) * (1.0 - smoothstep(0.15, 0.35, slope))
-        * smoothstep(ROAD_HW + 1.0, ROAD_HW + 3.0, abs(roadSD(xz)))
+        * smoothstep(ROAD_HW + 1.0, ROAD_HW + 3.0, rd)
         * (1.0 - 0.9 * bm.z) * (1.0 - saturate(bm.x + bm.y) * 1.0);    // none on clay/salt, little on lava gravel
   return vec2f(m, smoothstep(0.55, 0.78, grassN));
 }
@@ -442,6 +447,7 @@ fn bigRamp(xz: vec2f) -> Ramp {
   var out = Ramp(0.0, 0.0, 0.0, 0.0, 0.0);
   let cell = floor(xz / RAMP_CELL + 0.5);
   let ci = vec2i(cell);
+  if (hashI(ci + vec2i(211, 97)) > 0.3) { return out; }   // fewer, bigger set pieces
   let r0 = hashI(ci + vec2i(101, 7));
   var kind = 0;
   if (r0 < 0.92) { kind = 6; }   // twisted ramp (no quarter-pipes or banked curves any more)
@@ -450,12 +456,12 @@ fn bigRamp(xz: vec2f) -> Ramp {
   if (r0 < 0.16) { kind = 3; }   // gap jump
   var ang = hashI(ci + vec2i(3, 55)) * 6.2831853;
   var org = (cell + (vec2f(hashI(ci + vec2i(9, 1)), hashI(ci + vec2i(4, 8))) - 0.5) * 0.3) * RAMP_CELL;
-  if (kind == 0 || hashI(ci + vec2i(211, 97)) > 0.3) { return out; }   // fewer, bigger set pieces
-  if (abs(roadSD(org)) < 42.0) { return out; }
+  if (kind == 0) { return out; }
   let dir = vec2f(sin(ang), cos(ang));
   let side = vec2f(dir.y, -dir.x);
   let d = xz - org;
   if (dot(d, d) > 60.0 * 60.0) { return out; }
+  if (abs(roadSD(org)) < 42.0) { return out; }
   let u = dot(d, dir);
   let v = dot(d, side);
 
@@ -665,6 +671,7 @@ fn kitFrame(k: i32, K: Kit) -> vec4f {
 
 fn roadsideSlot(xz: vec2f, k: i32) -> Ramp {
   var out = Ramp(0.0, 0.0, 0.0, 0.0, 0.0);
+  if (abs(xz.y - f32(k) * ROADSIDE_SP) > 60.0) { return out; }   // no kit or chain reaches that far from its slot
   let ch = chainOf(k);
   if (ch.x > 0.0) {
     let zc = f32(k) * ROADSIDE_SP;
@@ -685,19 +692,21 @@ fn roadsideSlot(xz: vec2f, k: i32) -> Ramp {
   if (u < -4.0 || u > KT + 4.0 || abs(dot(d, vec2f(F.w, -F.z))) > 22.0) { return out; }
   return jumpKit(u, dot(d, vec2f(F.w, -F.z)), K);
 }
-fn roadsideRamp(xz: vec2f) -> Ramp {
+fn roadsideRamp(xz: vec2f, rsd: f32) -> Ramp {
   // cheap reject: only within ~20 m of the road
-  if (abs(roadSD(xz)) > 46.0) { return Ramp(0.0, 0.0, 0.0, 0.0, 0.0); }   // must cover the widest flank (and the spirals)
+  if (abs(rsd) > 46.0) { return Ramp(0.0, 0.0, 0.0, 0.0, 0.0); }   // must cover the widest flank (and the spirals)
   let k = i32(floor(xz.y / ROADSIDE_SP + 0.5));
   return pick(pick(roadsideSlot(xz, k - 1), roadsideSlot(xz, k)), roadsideSlot(xz, k + 1));
 }
 
-fn rampAt(xz: vec2f) -> Ramp {
-  return pick(pick(bigRamp(xz), smallRamp(xz)), roadsideRamp(xz));
+fn rampAt(xz: vec2f) -> Ramp { return rampAtR(xz, roadSD(xz)); }
+fn rampAtR(xz: vec2f, rsd: f32) -> Ramp {   // rsd: roadSD(xz)
+  return pick(pick(bigRamp(xz), smallRamp(xz)), roadsideRamp(xz, rsd));
 }
 
 fn baseHeightRaw(xz: vec2f, far: bool) -> f32 {
-  let rd = abs(roadSD(xz));
+  let rsd = roadSD(xz);
+  let rd = abs(rsd);
   let roadNear = select(nearestRoad(xz), 0, abs(mainRoadSD(xz)) <= rd + 0.001);
   // Big rolling hills (~250 m) and medium undulations (~60 m) everywhere: no flat plain, no special origin
   let xo = xz + TOFF;
@@ -727,7 +736,7 @@ fn baseHeightRaw(xz: vec2f, far: bool) -> f32 {
           - 0.05 * smoothstep(ROAD_HW - 0.6, ROAD_HW + 0.6, rd)) * (1.0 - smoothstep(ROAD_HW + 0.6, ROAD_HW + 1.5, rd));
   }
   if (far) { return h; }        // the coarse far grid holds no ramps: they're added exactly in baseHeight()
-  return h + rampAt(xz).h;
+  return h + rampAtR(xz, rsd).h;
 }
 
 // ---- Puddles (baked into the fine grid): carved basins holding water at a flat level
@@ -1199,7 +1208,7 @@ fn aerial(c: vec3f, p: vec3f, dist: f32) -> vec3f {
   //            layer 0 is fine and close, layer 1 coarse and wide
   //  objTex:   the scene seen from the sun around the car (cars, animals, loose parts)
   const SUN = /* wgsl */ `
-struct SunMaps { vp: mat4x4f, near: vec4f, far: vec4f, obj: vec4f };   // near / far: centre xz, extent; obj: extent, depth range, 1 / size
+struct SunMaps { vp: mat4x4f, near: vec4f, far: vec4f, obj: vec4f, mask: array<vec4u, 32> };   // near / far: centre xz, extent; obj: extent, depth range, 1 / size
 @group(1) @binding(0) var<uniform> SM: SunMaps;
 @group(1) @binding(1) var shadeTex: texture_2d_array<f32>;
 @group(1) @binding(2) var shadeSamp: sampler;
@@ -1215,12 +1224,19 @@ fn terrainShade(xz: vec2f) -> vec2f {
   return s;
 }
 fn objUV(p: vec3f) -> vec3f { let q = SM.vp * vec4f(p, 1.0); return vec3f(q.x * 0.5 + 0.5, 0.5 - q.y * 0.5, q.z); }
+// The map is mostly empty: main.js marks (64 x 64 bits) every cell an object could shade, blur included.
+// Nothing marked = nothing to find there, so the lookups below can be skipped
+fn objEmpty(uv: vec2f) -> bool {
+  let c = vec2u(clamp(uv * 64.0, vec2f(0.0), vec2f(63.0)));
+  let w = c.y * 2u + (c.x >> 5u);
+  return ((SM.mask[w >> 2u][w & 3u] >> (c.x & 31u)) & 1u) == 0u;
+}
 // how much of the area around p the object shadow map covers (0..1)
 fn objCover(p: vec3f) -> f32 { let q = abs(objUV(p).xy - 0.5); return 1.0 - smoothstep(0.44, 0.49, max(q.x, q.y)); }
 // Sharp where the object touches the ground, softer the further the shadow falls (the sun is a disc, not a point)
 fn objShadow(p: vec3f, n: vec3f) -> f32 {
   let q = objUV(p + n * 0.03);
-  if (any(abs(q.xy - 0.5) > vec2f(0.495))) { return 1.0; }
+  if (any(abs(q.xy - 0.5) > vec2f(0.495)) || objEmpty(q.xy)) { return 1.0; }
   let z = q.z - 0.00012;
   let rot = fract(52.9829189 * fract(dot(floor(p.xz * 160.0), vec2f(0.06711056, 0.00583715)))) * 6.2831853;
   let size = 1.0 / SM.obj.z;
@@ -1244,7 +1260,7 @@ fn objShadow(p: vec3f, n: vec3f) -> f32 {
 // cheap version for grass blades
 fn objShadowFast(p: vec3f) -> f32 {
   let q = objUV(p);
-  if (any(abs(q.xy - 0.5) > vec2f(0.49))) { return 1.0; }
+  if (any(abs(q.xy - 0.5) > vec2f(0.49)) || objEmpty(q.xy)) { return 1.0; }
   let e = 0.05 / SM.obj.x;
   return 0.25 * (textureSampleCompareLevel(objTex, objSamp, q.xy + vec2f(e, e), q.z - 0.0002) + textureSampleCompareLevel(objTex, objSamp, q.xy + vec2f(-e, e), q.z - 0.0002)
     + textureSampleCompareLevel(objTex, objSamp, q.xy + vec2f(e, -e), q.z - 0.0002) + textureSampleCompareLevel(objTex, objSamp, q.xy - vec2f(e, e), q.z - 0.0002));
@@ -1814,13 +1830,22 @@ const SEE_FAR = 1.0;   // how far the costly relief reaches (phones: main.js low
 struct Mat { c: vec3f, h: f32, s: vec2f };   // colour ratio (mean 1), height 0..1, slope
 fn matHeight(k: i32, xz: vec2f, dx: vec2f, dy: vec2f, t: Tile) -> f32 {
   let q = 1.0 / MAT_SIZE[k];
-  return mix(textureSampleGrad(matN, matSamp, xz * q + t.a, k, dx * q, dy * q).z,
-             textureSampleGrad(matN, matSamp, xz * q + t.b, k, dx * q, dy * q).z, t.f);
+  var a = 0.0; var b = 0.0;
+  if (t.f < 1.0) { a = textureSampleGrad(matN, matSamp, xz * q + t.a, k, dx * q, dy * q).z; }
+  if (t.f <= 0.0) { return a; }   // most of the ground shows only one of the two copies
+  b = textureSampleGrad(matN, matSamp, xz * q + t.b, k, dx * q, dy * q).z;
+  return mix(a, b, t.f);
 }
 fn matAt(k: i32, xz: vec2f, dx: vec2f, dy: vec2f, t: Tile) -> Mat {
   let q = 1.0 / MAT_SIZE[k];
   let ua = xz * q + t.a; let ub = xz * q + t.b;
   let gx = dx * q; let gy = dy * q;
+  if (t.f <= 0.0 || t.f >= 1.0) {   // only one copy shows here
+    let u1 = select(ua, ub, t.f >= 1.0);
+    let n1 = textureSampleGrad(matN, matSamp, u1, k, gx, gy).xyz;
+    let m1 = n1.xy * 2.0 - 1.0;
+    return Mat(textureSampleGrad(matA, matSamp, u1, k, gx, gy).rgb / MAT_MEAN[k], n1.z, vec2f(m1.x, -m1.y) / sqrt(max(1.0 - dot(m1, m1), 0.15)));
+  }
   let na = textureSampleGrad(matN, matSamp, ua, k, gx, gy).xyz;
   let nb = textureSampleGrad(matN, matSamp, ub, k, gx, gy).xyz;
   let f = smoothstep(0.0, 1.0, saturate(t.f + (nb.z - na.z) * 2.0 * t.f * (1.0 - t.f) * 2.0));   // the higher stones win
@@ -1864,11 +1889,12 @@ const POM_STEPS = 14;
 fn tirePrints(xz: vec2f, V: vec3f) -> vec4f {
   let into = -V.xz / max(V.y, 0.18);            // horizontal travel per meter of depth into the surface
   // Quick reject: nothing printed around here
-  if (trkAt(xz) > -0.001 && trkAt(xz + into * POM_DEPTH) > -0.001 && trkAt(xz + into * POM_DEPTH * 0.5) > -0.001) {
-    return vec4f(xz, trkAt(xz), 1.0);
+  let t0 = trkAt(xz);
+  if (t0 > -0.001 && trkAt(xz + into * POM_DEPTH) > -0.001 && trkAt(xz + into * POM_DEPTH * 0.5) > -0.001) {
+    return vec4f(xz, t0, 1.0);
   }
   var prevD = 0.0;
-  var prevGap = -min(trkAt(xz), 0.0);            // surface depth minus ray depth (>0: still above)
+  var prevGap = -min(t0, 0.0);            // surface depth minus ray depth (>0: still above)
   var uv = xz;
   for (var i = 1; i <= POM_STEPS; i++) {
     let d = POM_DEPTH * f32(i) / f32(POM_STEPS);
@@ -1988,7 +2014,8 @@ fn pebbles(xz: vec2f, cellSize: f32) -> f32 {
   let dist = length(p - G.camPos);
   let dxW = dpdx(xz) * 0.8;      // (a touch sharper than neutral: the edge smoothing pass takes care of the rest)
   let dyW = dpdy(xz) * 0.8;
-  let ramp = rampAt(xz);
+  let rsd = roadSD(xz);
+  let ramp = rampAtR(xz, rsd);
   let rampX = dpdx(vec2f(ramp.v, ramp.u));
   let rampY = dpdy(vec2f(ramp.v, ramp.u));
   // Fade out high frequencies with distance (pixel footprint) to avoid shimmering
@@ -1996,7 +2023,6 @@ fn pebbles(xz: vec2f, cellSize: f32) -> f32 {
   let detail = 1.0 - smoothstep(0.02, 0.12, fp);
   let midDetail = 1.0 - smoothstep(0.15, 0.8, fp);
 
-  let rsd = roadSD(xz);
   let rad = abs(rsd);
   // Crumbling, irregular asphalt edge: wobbles along the road, bitten into by small broken chunks
   // Jagged, chipped edge: multi-scale bites with a hard transition, plus loose chunks just outside
@@ -2037,7 +2063,9 @@ fn pebbles(xz: vec2f, cellSize: f32) -> f32 {
   let mSand = in.bigV.y;
   let mDark = in.bigV.z;
   let bm = in.biomeV;
-  let gcov = grassCoverB(xz, slope, o5, mSand, bm);
+  var gcov = vec2f(0.0);
+  // (skipped where no grass can grow: the lushness doesn't show there)
+  if (rad > ROAD_HW + 1.0 && mSand < 0.5 && slope < 0.35) { gcov = grassCoverR(xz, slope, o5, mSand, bm, rad); }
   // same curve as the blade density in grassBuild (full blades from ~0.16 cover), so wherever grass
   // grows the ground under it is grassy soil too: patches sit on their own footprint, also in the desert
   let mGrass = smoothstep(0.0, 0.16, gcov.x);
