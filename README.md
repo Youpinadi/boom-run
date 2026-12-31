@@ -104,6 +104,8 @@ npm start        # or: python3 serve.py 8123
 
 Then open http://localhost:8123. Add `?seed=1234` to the URL to pick a terrain, or `&night=1` for night mode.
 
+Before publishing, run `python3 stamp.py`: it versions the script addresses in `index.html`, so browsers never mix old cached files with a new page.
+
 ## Files
 
 - `index.html`, `style.css`: page, HUD and settings menu

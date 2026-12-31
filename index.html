@@ -13,40 +13,41 @@
   <meta name="claude:search" content="Boom Run is a third-person 4x4 driving game rendered with WebGPU: dodge falling bombs whose red rings mark the impact, while volumetric fireballs and smoke erupt around you. Drive endless rolling hills with ramps, quarter-pipes and banked curves, do flips for stunt points, drift and leave skid marks. Works with keyboard or touch controls on phones." />
   <link rel="preload" href="assets/fonts/DSEG7Classic-BoldItalic.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="assets/fonts/DSEG14Classic-BoldItalic.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="style.css" />
+  <link rel="stylesheet" href="style.css?v=1f5bf78c86" />
   <!-- the game's modules, fetched together instead of one import level at a time -->
-  <link rel="modulepreload" href="src/game/air.js">
-  <link rel="modulepreload" href="src/game/animals.js">
-  <link rel="modulepreload" href="src/game/api.js">
-  <link rel="modulepreload" href="src/game/bombs.js">
-  <link rel="modulepreload" href="src/game/boost.js">
-  <link rel="modulepreload" href="src/game/camera.js">
-  <link rel="modulepreload" href="src/game/config.js">
-  <link rel="modulepreload" href="src/game/crash-sound.js">
-  <link rel="modulepreload" href="src/game/damage.js">
-  <link rel="modulepreload" href="src/game/dom.js">
-  <link rel="modulepreload" href="src/game/engine-sound.js">
-  <link rel="modulepreload" href="src/game/flow.js">
-  <link rel="modulepreload" href="src/game/glass.js">
-  <link rel="modulepreload" href="src/game/throws.js">
-  <link rel="modulepreload" href="src/game/hud.js">
-  <link rel="modulepreload" href="src/game/index.js">
-  <link rel="modulepreload" href="src/game/input.js">
-  <link rel="modulepreload" href="src/game/loops.js">
-  <link rel="modulepreload" href="src/game/math.js">
-  <link rel="modulepreload" href="src/game/missiles.js">
-  <link rel="modulepreload" href="src/game/pads.js">
-  <link rel="modulepreload" href="src/game/physics.js">
-  <link rel="modulepreload" href="src/game/ramps.js">
-  <link rel="modulepreload" href="src/game/render.js">
-  <link rel="modulepreload" href="src/game/rival.js">
-  <link rel="modulepreload" href="src/game/rock-sound.js">
-  <link rel="modulepreload" href="src/game/rocks.js">
-  <link rel="modulepreload" href="src/game/state.js">
-  <link rel="modulepreload" href="src/game/tires.js">
-  <link rel="modulepreload" href="src/game/update.js">
-  <link rel="modulepreload" href="src/game/world.js">
-  <link rel="modulepreload" href="src/game/wreck.js">
+  <script type="importmap">{"imports":{"./src/game/air.js":"./src/game/air.js?v=83d90b7d8f","./src/game/animals.js":"./src/game/animals.js?v=b99fa9602f","./src/game/api.js":"./src/game/api.js?v=84de345cff","./src/game/bombs.js":"./src/game/bombs.js?v=d8921953b1","./src/game/boost.js":"./src/game/boost.js?v=95a55037e6","./src/game/camera.js":"./src/game/camera.js?v=484c74079b","./src/game/config.js":"./src/game/config.js?v=95e5897fb3","./src/game/crash-sound.js":"./src/game/crash-sound.js?v=e085f835b6","./src/game/damage.js":"./src/game/damage.js?v=36904aa083","./src/game/dom.js":"./src/game/dom.js?v=bef1e28950","./src/game/engine-sound.js":"./src/game/engine-sound.js?v=07bcd501ac","./src/game/flow.js":"./src/game/flow.js?v=f37000ecf1","./src/game/glass.js":"./src/game/glass.js?v=14f060b415","./src/game/hud.js":"./src/game/hud.js?v=18c960b77f","./src/game/index.js":"./src/game/index.js?v=c5b9bf7cb3","./src/game/input.js":"./src/game/input.js?v=70a54a1cd2","./src/game/loops.js":"./src/game/loops.js?v=3ae4ad25bd","./src/game/math.js":"./src/game/math.js?v=af433e7890","./src/game/missiles.js":"./src/game/missiles.js?v=e51907e2de","./src/game/pads.js":"./src/game/pads.js?v=49aaffc3d9","./src/game/physics.js":"./src/game/physics.js?v=46e3c42b13","./src/game/ramps.js":"./src/game/ramps.js?v=e88a280c7f","./src/game/render.js":"./src/game/render.js?v=2924b5cda0","./src/game/rival.js":"./src/game/rival.js?v=f44c498e2c","./src/game/rock-sound.js":"./src/game/rock-sound.js?v=cc30c8fc2d","./src/game/rocks.js":"./src/game/rocks.js?v=0c81845c94","./src/game/state.js":"./src/game/state.js?v=9180eab1cd","./src/game/throws.js":"./src/game/throws.js?v=66395e46fd","./src/game/tires.js":"./src/game/tires.js?v=2b6d0e9673","./src/game/update.js":"./src/game/update.js?v=6cae8b67bf","./src/game/world.js":"./src/game/world.js?v=3ce0e8fe55","./src/game/wreck.js":"./src/game/wreck.js?v=8ef5a744e6"}}</script>
+  <link rel="modulepreload" href="src/game/air.js?v=83d90b7d8f">
+  <link rel="modulepreload" href="src/game/animals.js?v=b99fa9602f">
+  <link rel="modulepreload" href="src/game/api.js?v=84de345cff">
+  <link rel="modulepreload" href="src/game/bombs.js?v=d8921953b1">
+  <link rel="modulepreload" href="src/game/boost.js?v=95a55037e6">
+  <link rel="modulepreload" href="src/game/camera.js?v=484c74079b">
+  <link rel="modulepreload" href="src/game/config.js?v=95e5897fb3">
+  <link rel="modulepreload" href="src/game/crash-sound.js?v=e085f835b6">
+  <link rel="modulepreload" href="src/game/damage.js?v=36904aa083">
+  <link rel="modulepreload" href="src/game/dom.js?v=bef1e28950">
+  <link rel="modulepreload" href="src/game/engine-sound.js?v=07bcd501ac">
+  <link rel="modulepreload" href="src/game/flow.js?v=f37000ecf1">
+  <link rel="modulepreload" href="src/game/glass.js?v=14f060b415">
+  <link rel="modulepreload" href="src/game/throws.js?v=66395e46fd">
+  <link rel="modulepreload" href="src/game/hud.js?v=18c960b77f">
+  <link rel="modulepreload" href="src/game/index.js?v=c5b9bf7cb3">
+  <link rel="modulepreload" href="src/game/input.js?v=70a54a1cd2">
+  <link rel="modulepreload" href="src/game/loops.js?v=3ae4ad25bd">
+  <link rel="modulepreload" href="src/game/math.js?v=af433e7890">
+  <link rel="modulepreload" href="src/game/missiles.js?v=e51907e2de">
+  <link rel="modulepreload" href="src/game/pads.js?v=49aaffc3d9">
+  <link rel="modulepreload" href="src/game/physics.js?v=46e3c42b13">
+  <link rel="modulepreload" href="src/game/ramps.js?v=e88a280c7f">
+  <link rel="modulepreload" href="src/game/render.js?v=2924b5cda0">
+  <link rel="modulepreload" href="src/game/rival.js?v=f44c498e2c">
+  <link rel="modulepreload" href="src/game/rock-sound.js?v=cc30c8fc2d">
+  <link rel="modulepreload" href="src/game/rocks.js?v=0c81845c94">
+  <link rel="modulepreload" href="src/game/state.js?v=9180eab1cd">
+  <link rel="modulepreload" href="src/game/tires.js?v=2b6d0e9673">
+  <link rel="modulepreload" href="src/game/update.js?v=6cae8b67bf">
+  <link rel="modulepreload" href="src/game/world.js?v=3ce0e8fe55">
+  <link rel="modulepreload" href="src/game/wreck.js?v=8ef5a744e6">
 </head>
 <body>
   <canvas id="scene"></canvas>
@@ -156,11 +157,11 @@
     <p class="stats" id="stats"></p>
   </aside>
 
-  <script src="src/math.js"></script>
-  <script src="src/shaders.js"></script>
-  <script src="src/fluid.js"></script>
-  <script src="src/rocks.js"></script>
-  <script src="src/dash.js"></script>
-  <script src="src/main.js"></script>
+  <script src="src/math.js?v=c232c5827f"></script>
+  <script src="src/shaders.js?v=dfb5e253a8"></script>
+  <script src="src/fluid.js?v=c74d84b184"></script>
+  <script src="src/rocks.js?v=5b01cccd36"></script>
+  <script src="src/dash.js?v=0d6f96274c"></script>
+  <script src="src/main.js?v=21a01fce8a"></script>
 </body>
 </html>
