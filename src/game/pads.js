@@ -4,7 +4,6 @@ import { clamp } from './math.js';
 import { ROAD_HW, roadDX, roadX } from './world.js';
 import { PAD_LEN, PAD_W, SP, openRamp, rampInfo } from './ramps.js';
 import { car, state } from './state.js';
-import { popup } from './dom.js';
 import { rumble } from './input.js';
 import { setSpeedFx, speedFx } from './boost.js';
 
@@ -55,7 +54,6 @@ export function checkPads() {
     // already very fast, so the jump still reaches the landing slope
     const kick = p.far ? 9 : clamp(38 - v, 3, 9), dir = v > 0.5 ? [car.vel[0] / v, car.vel[2] / v] : [car.heading[0], car.heading[2]];
     car.vel[0] += dir[0] * kick; car.vel[2] += dir[1] * kick;
-    popup('TURBO!');
     rumble(0.25, 0.7, 260);
     setSpeedFx(Math.max(speedFx, 1));
     break;

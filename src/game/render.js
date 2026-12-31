@@ -87,14 +87,15 @@ function drawPod(draws, BM, e, dk, gun) {
     const t = tubeAge[i];
     P('ltube', [x, ty, 0], ALONG, [1, 1, 1], gun);
     // the missile waiting inside
-    if (!dead) {
+    const loaded = i >= TUBES.length - state.ammo;
+    if (!dead && loaded) {
       P('rbody', [x, ty, -0.005], ALONG, [1, 1, 1], ROCKET.body);
       P('rnose', [x, ty, -0.005], ALONG, [1, 1, 1], ROCKET.nose);
     }
     // the bore glows for a moment after a shot
     if (t < 0.5) { const g = Math.exp(-t * 9); P('cyl', [x, ty, -0.12], ALONG, [0.01, 0.088, 0.088], dk, [7 * g, 2.6 * g, 0.6 * g, 0]); }
-    // a green light per tube
-    if (!dead) P('box', [x, 0.076, -0.231], Q_ID, [0.02, 0.008, 0.004], dk, [0.2, 2.6, 0.5, 0]);
+    // a light per tube: green = loaded, red = empty
+    if (!dead) P('box', [x, 0.076, -0.231], Q_ID, [0.02, 0.008, 0.004], dk, loaded ? [0.2, 2.6, 0.5, 0] : [2.8, 0.25, 0.1, 0]);
   });
 }
 export function instances() {
@@ -132,6 +133,7 @@ export function instances() {
     api.carPrimitives(node.mesh).forEach((prim) => {
       const mat = carMaterial(prim.name, prim.color, wheel);
       const emit = !wh && prim.name === 'window' ? [car.glassMask || 0, car.glassSeed || 0, 0, 1.25]   // w=1.25: window (deforms; x = broken panes)
+        : !wh && Math.abs(mat.color[3] - 1.1) < 0.01 ? [car.glassMask || 0, car.glassSeed || 0, 0, 1]    // paint: the rear side windows are drawn on it
         : !wh ? [mat.emit[0], mat.emit[1], mat.emit[2], 1]               // w=1: deformable body
         : prim.name === 'carTire' ? [mat.emit[0], mat.emit[1], mat.emit[2], 2]                    // w=2: tire tread
         : [mat.emit[0], mat.emit[1], mat.emit[2], 3];                                               // w=3: alloy rim / hub
@@ -152,7 +154,7 @@ export function instances() {
       const c = b.color;
       draws.push({ key: b.key, m: M.multiply(T, b.rel), color: [c[0] * 0.5 + 0.01, c[1] * 0.45 + 0.01, c[2] * 0.4 + 0.01, c[3] * 0.4], emit: off });
     } else {
-      const col = { paint: [0.05, 0.04, 0.03, 0.2], plastic: [0.03, 0.03, 0.03, 0.2], rust: [0.08, 0.05, 0.035, 0.2],
+      const col = { paint: [0.26, 0.128, 0.022, 0.8], plastic: [0.03, 0.03, 0.03, 0.2], rust: [0.08, 0.05, 0.035, 0.2],
         steel: [0.09, 0.09, 0.09, 0.4], glass: [0.02, 0.025, 0.03, 1.2] }[b.mat];
       draws.push({ key: b.key, m: M.multiply(T, trs([0, 0, 0], b.rot0, b.size)), color: col, emit: off });
     }
@@ -164,7 +166,7 @@ export function instances() {
     const paint = carMaterial('paintYellow', [1, 0.507, 0.055, 1], false).color;
     const dk = car.dead ? [0.02, 0.02, 0.02, 0.1] : [0.035, 0.035, 0.038, 0.4];
     const gun = car.dead ? [0.03, 0.03, 0.03, 0.1] : [0.09, 0.09, 0.095, 0.9];
-    const P = (key, c, q, sc, color) => draws.push({ key, m: M.multiply(BM, trs(c, q, sc)), color, emit: off });
+    const P = (key, c, q, sc, color, emit = off) => draws.push({ key, m: M.multiply(BM, trs(c, q, sc)), color, emit });
     const { zc, hw, len: hl, y } = HATCH;
     if (e > 0.005) {
       P('box', [0, y + 0.004, zc], Q_ID, [hw * 2 - 0.02, 0.006, hl - 0.02], [0.006, 0.006, 0.007, 0.05]);   // dark opening
@@ -176,7 +178,7 @@ export function instances() {
       const th = -sd * a;
       const ox = -sd * hw * 0.5, c = Math.cos(th), sn = Math.sin(th);
       const cen = [sd * hw + ox * c, y + 0.012 + ox * sn, zc];
-      P('box', cen, qAxis([0, 0, 1], th), [hw, t, hl], paint);
+      P('box', cen, qAxis([0, 0, 1], th), [hw, t, hl], paint, [0, 0, 0, sd > 0 ? 4 : 5]);   // w=4, 5: carries the stripes on
     }
   }
   // Underbody: frame, drivetrain, exhaust and moving suspension (arms, coil-overs, half-shafts)

@@ -17,8 +17,13 @@ const dirToBody = (d) => [-d[0], d[1], -d[2]];
 // Body box in car-local space (meters)
 export const BOX_C = [0, 0.35 * K, 0], BOX_H = [0.88 * K, 0.64 * K, 1.66 * K];
 // Windows: 1 front, 2 rear, 4 / 8 the two sides (bits match the mesh shader)
-function paneFor(localDir) {
-  const m = dirToBody(norm(localDir));          // mesh space: front is -z
+// at: where the hit is (car space). face: the side of the car turned towards what it hit, when known: a rolling car
+// lands on its corners, and only this tells a side from the front
+function paneFor(at, face) {
+  let x = at[0] / BOX_H[0], z = at[2] / BOX_H[2];
+  if (face && Math.hypot(face[0], face[2]) > 0.35) { x = face[0]; z = face[2]; }
+  else if (Math.min(Math.abs(x), Math.abs(z)) > 0.75 * Math.max(Math.abs(x), Math.abs(z))) { if (Math.random() < 0.5) x = 0; else z = 0; }     // flat on a roof corner: either
+  const m = dirToBody([x, 0, z]);               // mesh space: front is -z
   if (Math.abs(m[2]) >= Math.abs(m[0])) return m[2] < 0 ? 1 : 2;
   return m[0] < 0 ? 4 : 8;
 }
@@ -37,13 +42,13 @@ function breakGlass(bit) {
   }
   glassSmash();
 }
-export function addDent(localDir, depth, radius) {
+export function addDent(localDir, depth, radius, face) {
   // a hard enough hit breaks the window on that side (roof hits: the nearest side or the windshield)
-  if (depth > 0.17) {
+  if (depth > 0.12) {
     const ld = norm(localDir);
     const flat = Math.hypot(ld[0], ld[2]);
-    if (flat > 0.35) breakGlass(paneFor(ld));
-    else if (depth > 0.24) breakGlass([1, 2, 4, 8][Math.floor(Math.random() * 4)]);
+    if (flat > 0.35) breakGlass(paneFor(localDir, face));
+    else if (depth > 0.2) breakGlass([1, 2, 4, 8][Math.floor(Math.random() * 4)]);
   }
   // Point on the body surface facing localDir
   const d = norm(localDir);

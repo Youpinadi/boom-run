@@ -2,7 +2,7 @@
 import { api } from './api.js';
 import { clamp } from './math.js';
 import { keys, state } from './state.js';
-import { $, hudEl, popup } from './dom.js';
+import { $, hudEl } from './dom.js';
 import { repairCar, resetUpright, start } from './flow.js';
 
 // Game controller (standard layout, Xbox names): RT gas, LT brake, left stick or d-pad steer, A boost,
@@ -13,7 +13,6 @@ let padGp = null;
 export function pollPad() {
   const all = navigator.getGamepads ? [...navigator.getGamepads()].filter((p) => p && p.connected && p.axes.length >= 2) : [];
   const gp = all.find((p) => p.mapping === 'standard') || all[0] || null;
-  if (gp && !padGp && state.mode === 'playing') popup('CONTROLLER ON');
   padGp = gp;
   const b = (i) => { const x = gp && gp.buttons[i]; return x ? Math.max(x.value, x.pressed ? 1 : 0) : 0; };
   const edge = (name, on) => { const was = !!padWas[name]; padWas[name] = on; return on === was ? 0 : on ? 1 : -1; };
@@ -47,8 +46,17 @@ export function rumble(strong, weak, ms) {
   try { const p = v.playEffect('dual-rumble', { duration: ms, strongMagnitude: clamp(strong, 0, 1), weakMagnitude: clamp(weak, 0, 1) }); if (p && p.catch) p.catch(() => {}); } catch (_) { /* no rumble on this pad */ }
 }
 const isDrive = (k) => ['arrowup', 'arrowdown', 'arrowleft', 'arrowright', 'w', 'a', 's', 'd', 'z', 'q', ' ', 'shift'].includes(k);
+// A key release can get lost: macOS keeps it to itself during a Cmd shortcut (Cmd+Shift+4 for a screenshot...), and
+// the key would stay held, the car boosting by itself. So Cmd lets go of everything, and Shift is checked against
+// what the browser says of it on every other key or mouse event.
+const releaseAll = () => { for (const k in keys) keys[k] = false; };
+const checkShift = (e) => { if (keys.shift && !e.shiftKey) keys.shift = false; };
+for (const t of ['pointermove', 'pointerdown', 'wheel']) window.addEventListener(t, checkShift, { passive: true });
+document.addEventListener('visibilitychange', releaseAll);
 window.addEventListener('keydown', (e) => {
   const k = e.key.toLowerCase();
+  if (e.metaKey || k === 'meta') { releaseAll(); return; }
+  if (k !== 'shift') checkShift(e);
   keys[k] = true;
   if (state.mode !== 'menu' && isDrive(k)) e.preventDefault();
   if (k === 'enter') {
@@ -62,8 +70,8 @@ window.addEventListener('keydown', (e) => {
   if (k === 'f') e.preventDefault();
   if (k === 'enter' && !e.repeat && state.mode === 'playing') state.cineReq = state.t;   // Enter held in the air: slow-motion replay of the jump
 });
-window.addEventListener('keyup', (e) => { const k = e.key.toLowerCase(); keys[k] = false; if (k === 'enter') state.cineRelease = true; });
-window.addEventListener('blur', () => { for (const k in keys) keys[k] = false; });
+window.addEventListener('keyup', (e) => { const k = e.key.toLowerCase(); keys[k] = false; checkShift(e); if (k === 'meta') releaseAll(); if (k === 'enter') state.cineRelease = true; });
+window.addEventListener('blur', releaseAll);
 $('startBtn').addEventListener('click', () => { api.ensureAudio(); start(); });
 
 export const down = (...ks) => ks.some((k) => keys[k]);

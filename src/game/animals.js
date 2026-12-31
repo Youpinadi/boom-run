@@ -4,11 +4,13 @@ import { Q_ID, TAU, add, clamp, len, qAxis, qMul, qNorm, qRot, rand, scale, sste
 import { ROAD_HW, desertAt, fbm, roadSD } from './world.js';
 import { car, state } from './state.js';
 import { aiCar } from './rival.js';
+import { throwEnd, throwStart } from './throws.js';
 
 // Animals (Kenney Cube Pets, CC0): they wander, flee speeding cars, get bowled over by the cars
 // and thrown by blasts, then shake it off and get back up. They also stir the smoke they're in.
 const PET_SCALE = { cow: 0.95, pig: 0.72, chick: 0.5, bunny: 0.55, deer: 0.85, dog: 0.62, fox: 0.62, hog: 0.75 };
-export const PET_MAX = 8, PET_CY = 0.62;   // model-space height of the body center
+export const PET_MAX = 8, PET_CY = 0.62;   // how many (the nearest) cast soft shadows and stir the smoke; model-space height of the body center
+const PET_COUNT = 22, PET_FAR = 300;   // animals alive at once, spread as far as this
 export const pets = [];
 let petTimer = 0;
 // Habitat: grass patches (CPU mirror of the terrain shader's grass mask) and puddles
@@ -31,7 +33,7 @@ function shoreSpot() {
   const mates = pets.filter((p) => p.water && far(p.water[0], p.water[1]) > 28 && pets.filter((q) => q.water === p.water).length < 4);
   if (mates.length && Math.random() < 0.65) w = mates[Math.floor(Math.random() * mates.length)].water;
   for (let i = 0; i < 80 && !w; i++) {
-    const a = rand(0, TAU), d = rand(30, 78), x = P[0] + Math.cos(a) * d, z = P[2] + Math.sin(a) * d;
+    const a = rand(0, TAU), d = rand(state.t < 6 ? 30 : 58, 76), x = P[0] + Math.cos(a) * d, z = P[2] + Math.sin(a) * d;
     if (Math.abs(roadSD(x, z)) > ROAD_HW + 4 && wetAt(x, z)) w = [x, z];
   }
   if (!w) return null;
@@ -46,9 +48,12 @@ function shoreSpot() {
 }
 function petSpawn() {
   const P = car.pos, models = api.petModels;
-  const shore = Math.random() < 0.75 ? shoreSpot() || shoreSpot() : null;
+  const early = pets.length < 9 && state.t < 6;                                    // the first ones may start close by
+  const shore = Math.random() < (early ? 0.75 : 0.35) ? shoreSpot() || shoreSpot() : null;
+  const ahead = Math.atan2(car.heading[0], car.heading[2]);
   for (let tries = 0; tries < 40; tries++) {
-    const a = rand(0, TAU), d = rand(28, 90);
+    // far off, mostly where the car is heading: they are there, small in the distance, long before it reaches them
+    const a = early || Math.random() < 0.25 ? rand(0, TAU) : ahead + rand(-1, 1), d = early ? rand(28, 90) : rand(130, 260);
     const x = shore ? shore.x : P[0] + Math.cos(a) * d, z = shore ? shore.z : P[2] + Math.sin(a) * d;
     if (!shore && (Math.abs(roadSD(x, z)) < ROAD_HW + 2 || habitat(x, z) <= 0)) continue;
     const type = Math.floor(Math.random() * models.length), m = models[type];
@@ -58,7 +63,7 @@ function petSpawn() {
       wing: n.name === 'wing-left' ? 1 : n.name === 'wing-right' ? -1 : 0, body: n.name === 'body' }));
     pets.push({ type, m, nodes, s, pos: [x, api.heightAt(x, z) + PET_CY * s, z], vel: [0, 0, 0], yaw, q: yawQ(yaw), angVel: [0, 0, 0],
       mode: 'idle', t: rand(0.5, 2.5), want: yaw, speed: 0, ph: rand(0, TAU), restT: 0, flee: 0, getup: null, air: 0,
-      home: [x, z], water: shore ? shore.water : null, graze: 0, checkT: 0 });
+      home: [x, z], water: shore ? shore.water : null, graze: 0, checkT: 0, show: 0 });
     return;
   }
 }
@@ -163,6 +168,7 @@ function petHit(p, C) {
     // bowled over: thrown ahead and a little to the side, spinning
     petKnock(p, add(scale(C.vel, 1.1), [fz * sd * sp * 0.25, 3 + sp * 0.28, -fx * sd * sp * 0.25]), 8 + sp * 0.5);
     p.pos[1] += 0.2; p.flee = 4;
+    if (C === car && state.mode === 'playing') throwStart(p, p.m.name);
     petSfx('pet_bonk', p, Math.min(1.2, 0.6 + sp * 0.03));
     squeak(p, 1, 0.06);
     if (C === car) C.vel = scale(C.vel, 0.985);
@@ -255,10 +261,13 @@ export function updatePets(dt) {
   if (dt <= 0) return;
   petShocks();
   petTimer -= dt;
-  if (petTimer <= 0 && pets.length < PET_MAX) { petSpawn(); petTimer = rand(0.4, 1.6); }
+  if (petTimer <= 0 && pets.length < PET_COUNT) { petSpawn(); petTimer = rand(0.15, 0.5); }
   for (let i = pets.length - 1; i >= 0; i--) {
     const p = pets[i];
-    if (Math.hypot(p.pos[0] - car.pos[0], p.pos[2] - car.pos[2]) > 140) { pets.splice(i, 1); continue; }
+    const dx = p.pos[0] - car.pos[0], dz = p.pos[2] - car.pos[2], d = Math.hypot(dx, dz);
+    p.show = Math.min(1, (p.show ?? 1) + dt * 2.5);
+    if (d > PET_FAR || (d > 100 && dx * car.heading[0] + dz * car.heading[2] < -0.3 * d)) {     // too far, or left behind
+      if (p.thrown) throwEnd(p); pets.splice(i, 1); continue; }
     if (p.frozen) continue;   // debug: hold a pose
     if (p.mode === 'tumble') petTumble(p, dt);
     else if (p.mode === 'getup') petGetup(p, dt);
@@ -269,7 +278,7 @@ export function updatePets(dt) {
 export function drawPets(draws) {
   const color = [0.68, 0.68, 0.68, 0.12], emit = [0, 0, 0, 0];   // Kenney colors are near-white: tone down so sunlit faces stay out of the bloom
   for (const p of pets) {
-    const W = M.multiply(trs(p.pos, p.q, [p.s, p.s, p.s]), trs([0, -PET_CY, 0], Q_ID, [1, 1, 1]));
+    const W = M.multiply(trs(p.pos, p.q, [1, 1, 1].map(() => p.s * (p.show ?? 1))), trs([0, -PET_CY, 0], Q_ID, [1, 1, 1]));
     const amp = p.mode === 'run' ? 0.85 : p.mode === 'walk' ? 0.45 : p.mode === 'tumble' ? 0.9 : 0;
     const world = [];
     p.nodes.forEach((n, i) => {
@@ -285,8 +294,12 @@ export function drawPets(draws) {
     });
   }
 }
+export function nearPets() {
+  const d = (p) => (p.pos[0] - car.pos[0]) ** 2 + (p.pos[2] - car.pos[2]) ** 2;
+  return pets.slice().sort((a, b) => d(a) - d(b)).slice(0, PET_MAX);
+}
 export function petUniforms(u) {
-  pets.slice(0, PET_MAX).forEach((p, i) => {
+  nearPets().forEach((p, i) => {
     const h = Math.max(0, p.pos[1] - PET_CY * p.s - api.heightAt(p.pos[0], p.pos[2]));
     u.set([p.pos[0], p.pos[2], 0.55 * p.s + 0.2, 0.8 * Math.exp(-h * 0.6)], 204 + i * 4);
   });

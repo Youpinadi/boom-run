@@ -5,7 +5,6 @@ import { cross, dot, norm, qAxis, qMul, qRot, scale, yawQ } from './math.js';
 import { ROAD_HW, hashI, roadDX, roadX } from './world.js';
 import { SP, slotSide } from './ramps.js';
 import { SIM_AI, car, state, wheels } from './state.js';
-import { popup } from './dom.js';
 import { down, touch } from './input.js';
 
 // Half loops beside the road: a wooden track that curls up past vertical to an upside-down top.
@@ -93,7 +92,6 @@ export function loopStep(h) {
     // over the top: thrown off upside down, rotating just enough to come down on the wheels
     const tFall = Math.sqrt(2 * Math.max(1, car.pos[1] - COM_Y - api.heightAt(car.pos[0], car.pos[2])) / g);
     loopRelease(Math.PI, Math.min(lp.v / Rc, Math.PI / tFall));
-    if (!SIM_AI) popup('HALF LOOP!');
   } else if (lp.v <= 0.3 || (lp.phi > Math.PI / 2 && N < 0)) {
     loopRelease(lp.phi, lp.v / Rc * 0.5);                  // too slow: peels off and falls
   }

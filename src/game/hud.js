@@ -1,59 +1,78 @@
 // Score, jump meter and dashboard updates.
 import { clamp, qRot } from './math.js';
 import { car, state } from './state.js';
-import { $, hudBal, hudBalNeedle, hudBest, hudEl, hudScore, hudTime, odoKm, setOdoKm } from './dom.js';
+import { $, hudBest, hudEl, hudScore, hudTime, odoKm, setOdoKm } from './dom.js';
 import { down, touch } from './input.js';
-import { countTurns, styleOf } from './air.js';
+import { airPts, countTurns, realJump, styleOf, trickName } from './air.js';
 import { bestRound } from './flow.js';
 import { GEARS, dashGear, setDashGear } from './engine-sound.js';
-import { shatter } from './shatter.js';
+import { THROW_PTS, throwLen, throwMult, throwScore, throws } from './throws.js';
+import { glassMode, hideGlass, showGlass, smashGlass } from './glass.js';
 
 const fpsEl = $('fpsMeter');
 let fpsN = 0, fpsT = 0;
-// Jump meter: live distance from the takeoff point while airborne, frozen result after the landing
-export const jumpMeter = { el: null, result: null };
-const styleText = (s) => (s.fire > 1 ? `<span class="jm-x">FIRE ×${s.fire.toFixed(1)}</span>` : '') + (s.animals ? `<span class="jm-x">${s.animals} ANIMAL${s.animals > 1 ? 'S' : ''} ×${s.pet.toFixed(1)}</span>` : '')
-  + (s.petals ? `<span class="jm-x">${s.petals} PETAL${s.petals > 1 ? 'S' : ''} ×${s.petal.toFixed(1)}</span>` : '');
-const meterText = (mult, d, s) => `<span>${d.toFixed(1)}<small> m</small></span>${mult > 0 ? ` <span class="jm-n">×${mult.toFixed(1)}</span>` : ''}${styleText(s)}`;
+// Jump meter: live distance from the takeoff point while airborne, frozen result after the landing (drawn by glass.js)
+export const jumpMeter = { result: null };
+// Digits shown on an LCD: padded to a fixed number of places like a real one ('!' is a blank digit)
+const places = (v, n) => String(v).padStart(n, '!');
+function setLcd(el, t) {
+  if (el.textContent === t) return;
+  el.textContent = t; el.dataset.off = t.replace(/[\d!]/g, '8');
+}
+const ORANGE = '#ff8a2a', PALE = '#ffd9b8', GOLD = '#ffd23f', BLUE = '#6fc3ff';
+// The counter reads like a bill: what it is on the left, the number on the right, digits and signs lined up in columns.
+// Metres first (a point each), then what multiplies them, what is added, and the points under a line.
+const row = (label, sign, n, o = {}) => ({ h: o.h || 27, rule: o.rule, label: { t: label, unit: o.unit, size: o.label || 19, color: o.tint || PALE },
+  value: { sign, t: n, size: o.size || 24, color: o.color || ORANGE } });
+const times = (label, k, unit) => row(label, '×', places(k.toFixed(1), 4), { unit });
+const metres = (label, d, color) => row(label, '', places(d.toFixed(1), 5), { unit: 'm', h: 38, size: 34, label: 21, color });
+const total = (pts) => row('POINTS', '', places(Math.round(pts), 4), { h: 48, size: 40, label: 21, color: BLUE, tint: BLUE, rule: true });
+const count = (n, what) => `${n} ${what}${n > 1 ? 'S' : ''}`;
+function jumpLines(d, s, color, pts, turns, name) {
+  const lines = [metres('LENGTH', d, color)];
+  if (s.high > 1) lines.push(times('HEIGHT', s.high, 'm'));
+  if (turns > 0 && turns.toFixed(1) !== '1.0') lines.push(times(name || 'SPIN', turns));
+  if (s.fire > 1) lines.push(times('FIRE', s.fire));
+  if (s.animals) lines.push(times(count(s.animals, 'ANIMAL'), s.pet));
+  if (s.petals) lines.push(times(count(s.petals, 'PETAL'), s.petal));
+  const bonus = Math.round(pts) - Math.round(d * (turns || 1) * s.k);      // time in the air, clean trick, smooth landing
+  if (bonus > 0) lines.push(row('BONUS', '+', places(bonus, 3)));
+  lines.push(total(pts));
+  return lines;
+}
+// An animal or a wheel in the air: how far it has flown, times its speed at the start
+const throwLines = (name, d, mult, color, pts) => [metres(name, d, color), times('SPEED', mult), row('THROW', '×', places(THROW_PTS, 3)), total(pts)];
 // The jump didn't end on the wheels: the counter breaks like glass
 export function breakMeter() {
-  const el = jumpMeter.el;
   jumpMeter.result = null;
-  if (!el || !el.classList.contains('on')) return;
-  shatter(el);
-  el.className = 'gone';
+  smashGlass();
 }
 try { state.bestJump = +(localStorage.getItem('boomrun.bestJump') || 0); } catch (e) { /* storage blocked */ }
 function updateJumpMeter(dt) {
-  if (!jumpMeter.el) {
-    const el = document.createElement('div');
-    el.id = 'jumpMeter';
-    el.innerHTML = '<div class="jm-len">0.0<small> m</small></div>';
-    document.body.appendChild(el);   // outside #hud: stays visible during the slow-motion replay
-    jumpMeter.el = el; jumpMeter.len = el.querySelector('.jm-len');
-  }
-  const a = car.air, el = jumpMeter.el;
-  if (a && a.t > 0.25 && a.landing === undefined && !car.grounded) {
+  const a = car.air, r = jumpMeter.result;
+  // (it stays the same one until it stops, unless another beats both its numbers: the counter never goes down)
+  let far = throws.includes(updateJumpMeter.f) ? updateJumpMeter.f : null;                                    // the thing flying the furthest
+  for (const f of throws) if (throwLen(f) > 2 && (!far || (throwLen(f) > throwLen(far) && throwMult(f) >= throwMult(far)))) far = f;
+  updateJumpMeter.f = far;
+  if (a && a.landing === undefined && !car.grounded && realJump(a)) {
     const d = Math.hypot(car.pos[0] - a.x0, car.pos[2] - a.z0);
-    const turns = countTurns(a).mult, style = styleOf(a);
-    const mult = turns || style.k > 1 ? (turns || 1) * style.k : 0;   // live: turns, fire and animals together
-    jumpMeter.len.innerHTML = meterText(mult, d, style);
-    el.className = 'on' + (state.bestJump && d > state.bestJump ? ' rec' : '');
+    const turned = countTurns(a), turns = turned.mult, style = styleOf(a);
+    const mult = turns || style.k > 1 ? (turns || 1) * style.k : 0;   // live: turns, height, fire and animals together
+    showGlass(jumpLines(d, style, state.bestJump && d > state.bestJump ? GOLD : '#ffffff', airPts(a.t) + d * (mult || 1), turns, trickName(a, turned)));
     jumpMeter.result = null;
-  } else if (a && a.landing !== undefined) {
+  } else if (a && a.real && a.landing !== undefined) {
     // wheels touching down: the counter holds until the landing is judged
-  } else if (jumpMeter.result && jumpMeter.result.t > 0) {
-    const r = jumpMeter.result;
+  } else if (glassMode() === 'broken' && (far || (r && r.name))) {
+    // a crash has just broken the glass: let the pieces fall before showing the wheel it tore off
+  } else if (far && (!r || (r.name && (far.at > r.at || throwScore(far) >= r.len * r.mult)))) {
+    const d = throwLen(far);
+    showGlass(throwLines(far.name, d, throwMult(far), state.bestThrow && d > state.bestThrow ? GOLD : '#ffffff', throwScore(far) * THROW_PTS));
+    jumpMeter.result = null;
+  } else if (r && r.t > 0) {
+    if (!r.shown) { r.shown = true; showGlass(r.name ? throwLines(r.name, r.len, r.mult, r.record ? GOLD : '#ffffff', r.pts) : jumpLines(r.len, r.style, r.len >= state.bestJump - 1e-3 ? GOLD : '#ffffff', r.pts, r.calc.turns, r.calc.name)); }
     r.t -= dt;
-    if (r.shown !== true) {
-      r.shown = true;
-      jumpMeter.len.innerHTML = meterText(r.mult, r.len, r.style);
-      el.className = 'on ' + (r.len >= state.bestJump - 1e-3 ? 'rec done' : 'done');
-    }
-    if (r.t <= 0) el.className = '';
-  } else if (el.classList.contains('on') && !(jumpMeter.result && jumpMeter.result.t > 0)) {
-    el.className = '';
-  }
+    if (r.t <= 0) hideGlass();
+  } else hideGlass();
 }
 export function updateHud(dt) {
   updateJumpMeter(dt);
@@ -66,11 +85,11 @@ export function updateHud(dt) {
     fpsEl.className = f >= 55 ? '' : f >= 35 ? 'mid' : 'low';
     fpsN = 0; fpsT = 0;
   }
-  hudScore.textContent = Math.floor(state.score);
+  setLcd(hudScore, places(Math.floor(state.score), 5));
   const last = state.rounds[state.rounds.length - 1];
   hudBest.textContent = last ? `best ${bestRound()} · last ${last.s}` : 'no score yet';
   const left = Math.max(0, Math.ceil(state.clock));
-  hudTime.textContent = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
+  setLcd(hudTime, `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`);
   hudTime.classList.toggle('low', left <= 10);
   const hp = clamp(state.health, 0, 100);
   {
@@ -90,18 +109,8 @@ export function updateHud(dt) {
     window.Dash.update(dt, {
       kmh: sp * 3.6, rpm: rev, boost: car.boost / 100, energy: hp / 100,
       gear: car.dead ? '-' : backing ? 'R' : sp < 0.3 && !gas ? 'N' : String(gi + 1),
-      boosting: car.boosting, hand: down(' ') || !!touch.hand, missile: state.roofOpen > 0,
+      boosting: car.boosting, hand: down(' ') || !!touch.hand, missile: state.roofOpen > 0, ammo: state.ammo, reload: state.reload,
       air: !car.contacts && !car.dead, odoKm,
     });
   }
-  // two-wheel balance meter
-  const balShow = !!car.balOn && state.mode === 'playing';
-  hudBal.classList.toggle('on', balShow);
-  if (balShow) {
-    const b = clamp(car.bal, -1, 1);
-    hudBalNeedle.style.left = `${50 + b * 50}%`;
-    hudBalNeedle.classList.toggle('danger', Math.abs(b) > 0.7);
-  }
-  if (car.twoFail && car.failT < 0.05 && state.mode === 'playing') hudBal.classList.add('fail');
-  else if (!car.twoFail) hudBal.classList.remove('fail');
 }

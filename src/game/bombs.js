@@ -2,7 +2,6 @@
 import { api } from './api.js';
 import { add, clamp, norm, rand, scale } from './math.js';
 import { car, state } from './state.js';
-import { popup } from './dom.js';
 import { dentFromWorld } from './damage.js';
 import { killCar, shedAt } from './wreck.js';
 import { metalCrunch } from './crash-sound.js';
@@ -15,7 +14,7 @@ function difficulty() {
   };
 }
 
-// Random show explosions: varied types, at a comfortable distance, mostly in view (no targets, no damage)
+// Random show explosions: varied types, half way or far out, in view (no targets, no damage)
 const SHOW_TYPES = [
   ['highExplosive', 0.155, [0.8, 1.3]], ['fireball', 0.135, [0.9, 1.4]], ['thermobaric', 0.07, [0.7, 1.0]],
   ['airburst', 0.07, [0.8, 1.2]], ['cluster', 0.025, [0.8, 1.1]], ['napalm', 0.025, [0.8, 1.2]], ['mushroom', 0.06, [0.6, 0.9]],
@@ -31,22 +30,21 @@ export function sceneryExplosion() {
   }
   state.lastShow = type[0];
   const [preset, , pw] = type;
-  const power = rand(pw[0], pw[1]);
+  // Half way or far out, in front of the view. Counted from where the car will be once the cloud has opened:
+  // at speed, a blast placed just ahead ends up right beside the car
+  const far = Math.random() < 0.5;
+  const power = rand(pw[0], pw[1]) * (far ? rand(1.5, 2.2) : 1);
   const R = api.presets[preset].radius * Math.cbrt(power);
-  // Ahead of the car (+-75 deg), far enough to be safe and to see the whole cloud
-  const yaw = Math.atan2(car.heading[0], car.heading[2]) + rand(-1.3, 1.3);
-  const minD = Math.max(32, R * 3.2);
-  let dist = rand(minD, minD + 26);
-  let x = car.pos[0] + Math.sin(yaw) * dist, z = car.pos[2] + Math.cos(yaw) * dist;
-  // Keep it inside the smoke volume (which sits ahead of the car)
-  const c = api.domainCenter();
-  const lim = api.domainHalf - R * 1.8 - 2;
-  x = clamp(x, c[0] - lim, c[0] + lim);
-  z = clamp(z, c[1] - lim, c[1] + lim);
-  if (Math.hypot(x - car.pos[0], z - car.pos[2]) < Math.max(26, R * 2.8)) return;   // clamped too close: skip this one
+  const speed = Math.hypot(car.vel[0], car.vel[2]);
+  const view = car.camDir && !car.air ? car.camDir : car.heading;
+  const yaw = (speed > 6 ? Math.atan2(car.vel[0], car.vel[2]) : Math.atan2(view[0], view[2])) + rand(-0.45, 0.45);
+  const dist = Math.max(R * 3.5, far ? rand(95, 170) : rand(48, 90));
+  const x = car.pos[0] + car.vel[0] * 1.3 + Math.sin(yaw) * dist, z = car.pos[2] + car.vel[2] * 1.3 + Math.cos(yaw) * dist;
+  if (api.burningAway(x, z)) return false;       // the smoke volume can't be in two places: let the other one finish
   api.detonate(x, z, power, preset, true);
   state.recentBooms = (state.recentBooms || []).filter((b) => state.t - b.t < 6);
   state.recentBooms.push({ x, z, t: state.t });
+  return true;
 }
 
 function spawnBomb() {
@@ -91,7 +89,7 @@ export function explodeBomb(b) {
   } else if (d < reach) {
     const k = 1 - (d - killR) / (reach - killR);
     if (k > 0.15) { dentFromWorld(b.x, api.heightAt(b.x, b.z) + 0.8, b.z, k); metalCrunch(0.3 + k * 0.6, 0.06); }
-    if (k > 0.3) { const tw = norm([b.x - car.pos[0], 0, b.z - car.pos[2]]); shedAt(add(car.pos, scale(tw, 1.2)), k); }
+    if (k > 0.3) { const tw = norm([b.x - car.pos[0], 0, b.z - car.pos[2]]); shedAt(add(car.pos, scale(tw, 1.2)), k, [-tw[0] * 12 * k, 5 * k, -tw[2] * 12 * k]); }
     if (k > 0.5) dentFromWorld(b.x + rand(-3, 3), api.heightAt(b.x, b.z) + 2.5, b.z + rand(-3, 3), k * 0.6);
     state.health -= 75 * k * k;
     const hd = Math.hypot(dx, dz) || 1;
@@ -105,9 +103,6 @@ export function explodeBomb(b) {
       killCar(b);
     } else if (k < 0.6) {
       state.bonus += 50;
-      popup('NEAR MISS +50');
-    } else {
-      popup(`HIT −${Math.round(75 * k * k)}`);
     }
   }
 }

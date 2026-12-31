@@ -4,10 +4,10 @@ import { api } from './api.js';
 import { COM_Y } from './config.js';
 import { Q_ID, add, clamp, cross, dot, len, norm, qAxis, qRot, rand, scale, sub, trs } from './math.js';
 import { car, state } from './state.js';
-import { popup } from './dom.js';
 import { down, touch } from './input.js';
 import { explodeBomb } from './bombs.js';
 import { whoosh } from './crash-sound.js';
+import { roofClunk } from './engine-sound.js';
 import { pets } from './animals.js';
 import { cine, cineCooldown, setBlastFocus, startPetCine } from './camera.js';
 import { ROOT, SQUASH } from './render.js';
@@ -26,20 +26,39 @@ export const TUBE_TILT = 0.35;   // the tubes point forward and this much up (ra
 // The three tubes, seen from the pod's center, in firing order: left, right, middle
 export const TUBES = [[-0.122, 0], [0.122, 0], [0, 0]];
 export const tubeAge = TUBES.map(() => 9);   // s since each one was fired (recoil, glowing bore)
-let nextTube = 0;
 // Pod frame (e: 0 stowed .. 1 up): the tubes point to -Z. It rises first, then tips up; a shot kicks it back
 export function podMatrix(BM, e) {
   const last = Math.min(...tubeAge), kick = last < 0.3 ? Math.sin(Math.min(1, last / 0.03) * Math.PI / 2) * Math.exp(-last * 14) : 0;
   const up = clamp((e - 0.45) / 0.55, 0, 1), a = TUBE_TILT * up * up * (3 - 2 * up);
   return M.multiply(BM, trs([0, HATCH.y - 0.17 + 0.36 * e - 0.02 * kick, HATCH.zc - 0.02 + 0.06 * kick], qAxis([1, 0, 0], a + 0.05 * kick), [1, 1, 1]));
 }
+// Three missiles; the launcher gets one back every 10 s
+export const AMMO = TUBES.length, RELOAD = 10;
+export function reloadMissiles(dt) {
+  if (state.ammo >= AMMO) return;
+  state.reload -= dt;
+  if (state.reload <= 0) { state.ammo++; state.reload = state.ammo < AMMO ? state.reload + RELOAD : 0; roofClunk(0.6); }
+}
+// An explosion in the picture that is still burning when the missile gets there: it goes through it on its way
+const fireAt = (f, t) => [f.x, f.y + 4 * Math.min(t, 2.5), f.z];      // (fireballs rise)
+function pickFireball(pos) {
+  let best = null, bd = 80;
+  for (const f of api.fireballs()) {
+    const c = fireAt(f, f.t), d = len(sub(c, pos));
+    if (d < 9 || d > bd || !api.onScreen(c) || f.t + 0.25 + d / 42 > f.life + 0.8) continue;
+    bd = d; best = f;
+  }
+  return best && { f: best, t0: best.t, r: best.r };
+}
 export function fireMissile() {
-  if (state.missiles.length >= MAX_MISSILES) return;
+  if (state.ammo <= 0 || state.missiles.length >= MAX_MISSILES) return;
+  const tube = AMMO - state.ammo;   // the tubes empty in order
+  if (state.ammo === AMMO) state.reload = RELOAD;   // (already counting otherwise)
+  state.ammo--;
   const f = car.heading;
   const side = (state.launcher = -state.launcher);
   // mouth of a tube, and the way it points in the world (whatever the car's attitude)
-  const PM = podMatrix(bodyMatrix(), 1), tube = nextTube;
-  nextTube = (nextTube + 1) % TUBES.length;
+  const PM = podMatrix(bodyMatrix(), 1);
   const at = (k) => { const q = M.transform(PM, TUBES[tube][0], TUBES[tube][1], -k, 1); return [q[0], q[1], q[2]]; };
   const pos = at(0.3), axis = norm(sub(at(1), at(0)));
   // Impact point: in front of the car's nose, 24-34 m ahead, leading for the car's own speed
@@ -76,7 +95,7 @@ export function fireMissile() {
     target[0] += rt[0] * off; target[2] += rt[2] * off; target[1] = api.heightAt(target[0], target[2]);
   }
   state.missiles.push({ pos, core: pos.slice(), vel, dir: axis, axis, t: 0, target, pet, jump,
-    seed: Math.random() * 6.283, spin: side, motor: false });
+    seed: Math.random() * 6.283, spin: side, motor: false, via: pickFireball(pos), hot: 0 });
   tubeAge[tube] = 0;
   api.launchBlast(at(0.36));
   whoosh();
@@ -193,8 +212,15 @@ export function updateMissiles(dt) {
         m.target = [p[0] + m.pet.vel[0] * tFly, p[1], p[2] + m.pet.vel[2] * tFly];
       }
     }
-    if (m.jump) aimJump(m);
-    const to = sub(m.target, m.core);
+    if (m.via) {
+      const c = fireAt(m.via.f, m.via.t0 + m.t), d = sub(c, m.core);
+      m.via.c = c;
+      // right through the middle, then on to its target
+      if (len(d) < m.via.r * 0.3 || (m.via.near && dot(d, dir) < 0) || m.t > 3) m.via = null;
+      else if (len(d) < m.via.r * 1.5) m.via.near = true;
+    }
+    if (m.jump && !m.via) aimJump(m);
+    const to = sub(m.via ? m.via.c : m.target, m.core);
     const dist = len(to);
     if (boost) {
       // the car's sideways speed dies out fast (fins), so the smoke is drawn in line with the tube too
@@ -203,9 +229,9 @@ export function updateMissiles(dt) {
     }
     else if (m.motor) {
       // Guidance of the path's center: loft above the target while far, then dive
-      const loft = Math.min(18, dist * 0.3) * (dist > 14 ? 1 : 0);
+      const loft = m.via ? 0 : Math.min(18, dist * 0.3) * (dist > 14 ? 1 : 0);
       const want = norm(add(to, [0, loft, 0]));
-      const turn = Math.min(1, (m.t < 0.55 ? 3 : m.pet ? 5.5 : m.jump ? 6 : 4.2) * dt);
+      const turn = Math.min(1, (m.via ? 9 : m.t < 0.55 ? 3 : m.pet ? 5.5 : m.jump ? 6 : 4.2) * dt);
       dir = norm(add(dir, scale(sub(want, dir), turn)));
       // a jump missile has to get well ahead of the car, however fast it's going
       const top = m.jump ? 48 + Math.max(0, dot(car.vel, travelDir())) : 48;
@@ -229,6 +255,21 @@ export function updateMissiles(dt) {
     // the body stays in line with the tube at first, then swings round to its flight path
     if (len(step) > 1e-4) m.dir = norm(add(scale(m.axis, clamp(1 - (m.t - BOOST_T) / 0.2, 0, 1)), scale(norm(step), clamp((m.t - BOOST_T) / 0.2, 0, 1) + 1e-3)));
 
+    // Through a fireball: it bores a tunnel in the gas, drags some of it along, and comes out trailing flames
+    if (dt > 0) {
+      const sp1 = len(m.vel);
+      const inside = api.fireballs().some((f) => len(sub(fireAt(f, f.t), m.pos)) < f.r * 1.2 + 1);
+      if (inside) { m.hot = 0.55; api.addTrailSeg(...prev, ...m.pos, 2.6, -sp1); }
+      else if (m.hot > 0) {
+        m.hot -= dt;
+        api.addTrailSeg(...prev, ...m.pos, 2.4, 10 + clamp(m.hot / 0.35, 0, 1));
+        m.sparks = (m.sparks || 0) + dt * 160;
+        for (; m.sparks >= 1; m.sparks--) {
+          const k = Math.random(), s = add(prev, scale(step, k));
+          api.spawnStreak(s[0], s[1], s[2], m.vel[0] * 0.35 + rand(-5, 5), m.vel[1] * 0.35 + rand(-4, 5), m.vel[2] * 0.35 + rand(-5, 5), rand(0.3, 0.8), rand(0.03, 0.06), rand(0.7, 1));
+        }
+      }
+    }
     // Exhaust: a volumetric plume strung along the path actually flown, whatever the speed or frame rate
     if (m.motor && dt > 0) {
       if (!m.plume) m.plume = api.startPlume();
@@ -255,7 +296,7 @@ function missileImpact(x, y, z) {
     if (Math.hypot(b.x - x, b.z - z) < Math.max(5, b.radius * 0.6)) {
       state.bombs.splice(i, 1);
       explodeBomb(b);
-      if (state.mode === 'playing') { state.bonus += 120; popup('BOMB DESTROYED +120'); }
+      if (state.mode === 'playing') { state.bonus += 120; }
       return;
     }
   }

@@ -16,12 +16,12 @@ It needs a browser with WebGPU: Chrome or Edge 113+, or Safari 26+. No dependenc
 
 ## Rounds
 
-You have three minutes to score as many points as you can with jumps, rolls, two-wheel driving and destroyed bombs.
+You have three minutes to score as many points as you can with jumps, rolls and destroyed bombs.
 At zero the score is stored in the browser and a new round starts right away. A trick already under way when the
 time runs out still counts, and a wreck costs you time, not points.
 
-A trick is worth its distance times its multiplier. Turns raise it, and three bonuses multiply it further, up to ×3 each:
-flying through fire (+1 per second in the flames) and, during the slow motion, animals in the shot (+0.5 per animal) and
+A trick is worth its distance times its multiplier. Turns raise it, and so does height: it is multiplied by the metres
+climbed above the takeoff point (8.6 m up = ×8.6). Three bonuses multiply it further, up to ×3 each: flying through fire (+1 per second in the flames) and, during the slow motion, animals in the shot (+0.5 per animal) and
 petals you fly through (+0.1 per petal). Blasts, and the car itself, tear the petals off the flowers.
 
 ## Controls
@@ -31,7 +31,7 @@ petals you fly through (+0.1 per petal). Blasts, and the car itself, tear the pe
 | `↑` `↓` `←` `→` | Drive (`W A S D` and `Z Q S D` also work) |
 | `Shift` | Boost |
 | `Space` | Handbrake |
-| `F` | Missiles (from a roof launcher): they chase nearby animals, or blast a jump crater ahead of you |
+| `F` | Missiles, three at most, one back every 10 s (from a roof launcher): they chase nearby animals, or blast a jump crater ahead of you |
 | `R` | Put the car back on its wheels and repair it |
 | `L` | Day / night (a 30-second sunset or sunrise) |
 | `N` | New terrain |
@@ -48,7 +48,9 @@ petals you fly through (+0.1 per petal). Blasts, and the car itself, tear the pe
 roll away. Blasts throw the loose ones, and tear out or shatter the anchored ones close by.
 
 Right at takeoff, hold down for a backflip, or left / right for a barrel roll: the longer you hold (up to 0.4 s), the
-faster it spins. After that the controls do nothing until you land: the car's own momentum does the rest.
+faster it spins. After that the arrows only adjust the turning already there: lean with a movement to
+make it faster (up to 1.5x), against it to slow it down (to 0.4x). They can't start, stop or reverse one. Up is also the
+gas, so in the air it only counts once you let go and press it again.
 
 **Controller** (standard layout, Xbox names):
 
@@ -84,12 +86,12 @@ The ⚙ button in the top right holds the same settings. On touch screens, on-sc
 
 **Rival**
 - A blue CPU car runs the same physics, roams near you, hunts ramps and does its own tricks.
-- Animals live on grass patches and around puddles: they graze, drink, wander and run from speeding cars. Hit one, or set off a blast next to it, and it goes flying with cartoon sounds, then gets back up. They cast shadows and stir the smoke they walk through.
+- Animals live on grass patches and around puddles: they graze, drink, wander and run from speeding cars. Hit one, or set off a blast next to it, and it goes flying with cartoon sounds, then gets back up. Hitting one with the car is a trick: how far it gets before it stops is multiplied by its top speed. A wheel torn off in a crash counts the same way. They cast shadows and stir the smoke they walk through.
 
 **World**
-- Endless seeded terrain with distinct regions (soil, red clay, salt flats, volcanic gravel, meadows), a winding road and puddles you can splash through.
+- Endless seeded terrain with distinct regions (soil, red clay, salt flats, volcanic gravel, meadows, golden savanna, striped badlands, mossy stone, and wide sand deserts with sharp-crested dunes), a winding road and puddles you can splash through.
 - Wind-blown grass and patches of wild flowers, whose petals fly off in the blasts.
-- A volumetric cloud sky that changes on every visit.
+- A volumetric cloud sky that changes on every visit, and morphs from one kind of clouds to another as you drive between regions.
 - A night mode with a detailed moon, stars and headlights.
 
 **Dashboard**: rev counter, speedometer, boost and energy gauges.
@@ -107,7 +109,9 @@ Then open http://localhost:8123. Add `?seed=1234` to the URL to pick a terrain, 
 - `index.html`, `style.css`: page, HUD and settings menu
 - `src/main.js`: WebGPU setup, render loop, explosions, audio
 - `src/game/`: the game, one ES module per subject. `index.js` is the entry point, `api.js` what the engine offers it
-  - Car: `physics.js`, `shatter.js` (breaking counter), `air.js` (rolls, takeoff tricks, landings), `damage.js`, `wreck.js`, `tires.js`, `boost.js`
+  - `glass.js`: the trick counter, a slab of glass drawn on the graphics card
+  - HUD fonts in `assets/fonts` (SIL Open Font License): DSEG (LCD digits and letters), plus a few signs drawn to match (`signs.woff2`)
+  - Car: `physics.js`, `air.js` (rolls, takeoff tricks, landings), `damage.js`, `wreck.js`, `tires.js`, `boost.js`
   - World: `world.js` (road, regions), `ramps.js`, `pads.js`, `loops.js`
   - Others on the road: `rival.js`, `animals.js`, `bombs.js`, `missiles.js`
   - Player: `input.js`, `hud.js`, `dom.js`, `camera.js`, `flow.js` (start, repair, game over)

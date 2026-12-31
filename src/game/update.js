@@ -3,12 +3,13 @@ import { api } from './api.js';
 import { COM_Y, K } from './config.js';
 import { add, qRot, rand } from './math.js';
 import { car, state } from './state.js';
-import { popup } from './dom.js';
 import { down, pollPad, touch } from './input.js';
 import { start, stepRound } from './flow.js';
 import { explodeBomb, sceneryExplosion } from './bombs.js';
-import { fireMissile, updateMissiles } from './missiles.js';
+import { fireMissile, reloadMissiles, updateMissiles } from './missiles.js';
+import { timeK } from './camera.js';
 import { runDetach, updateLoose } from './wreck.js';
+import { updateThrows } from './throws.js';
 import { physicsStep } from './physics.js';
 import { roofClunk, updateEngine } from './engine-sound.js';
 import { scrapeChatter, whistle } from './crash-sound.js';
@@ -39,34 +40,7 @@ export function update(dt) {
   bodyScrapeMarks();
   runDetach(dt);
   updateLoose(dt);
-
-  // Two-wheel stunt scoring (short wobbles where a wheel taps down are forgiven)
-  if (car.sideWheels) {
-    state.two = (state.two || 0) + dt; state.twoGap = 0;
-    if (!state.twoShown && state.two > 0.6 && state.mode === 'playing') { popup('TWO WHEELS!'); state.twoShown = true; }
-  } else if (state.two) {
-    state.twoGap = (state.twoGap || 0) + dt;
-    if (state.twoGap > 0.45) {
-      // back down: wait for it to settle upright (it may bounce), then score it
-      if (state.two > 1 && state.mode === 'playing') state.twoPending = { t: state.two, wait: 0 };
-      state.two = 0; state.twoShown = false; state.twoEnd = state.t;
-    }
-  }
-  if (state.twoPending) {
-    const p = state.twoPending;
-    p.wait += dt;
-    const upY = qRot(car.q, [0, 1, 0])[1];
-    if (car.contacts >= 3 && upY > 0.85) {
-      const pts = Math.round(p.t * 150);
-      state.bonus += pts;
-      car.boost = Math.min(100, car.boost + 30);
-      popup(`TWO WHEELS ${p.t.toFixed(1)} s  +${pts}`);
-      state.twoPending = null;
-    } else if (p.wait > 1.5 || upY < 0.4 || car.dead) {
-      popup('ROLLED');
-      state.twoPending = null;
-    }
-  }
+  updateThrows(dt);
 
   // Damaged engine: smoke, then flames
   if (state.health < 60 || car.dead) {
@@ -81,11 +55,14 @@ export function update(dt) {
 
   // Missiles (hold F / FIRE)
   state.fireCooldown -= dt;
-  const wantFire = state.mode === 'playing' && !car.dead && (down('f') || touch.fire);
+  reloadMissiles(dt / Math.max(timeK, 0.02));   // real seconds, slow motion or not
+  const firePressed = state.mode === 'playing' && !car.dead && (down('f') || touch.fire);
+  if (firePressed && !state.fireWas && state.ammo <= 0) roofClunk(0.4);   // empty: just a click
+  const wantFire = firePressed && state.ammo > 0;
   // one press is enough: it opens the roof and the missile goes as soon as the hatch is open
   if (wantFire && !state.fireWas) state.fireQueued = true;
-  state.fireWas = wantFire;
-  if (car.dead || state.mode !== 'playing') state.fireQueued = false;
+  state.fireWas = firePressed;
+  if (car.dead || state.mode !== 'playing' || state.ammo <= 0) state.fireQueued = false;
   if (wantFire || state.fireQueued) state.roofHold = 0.9;
   state.roofHold = (state.roofHold || 0) - dt;
   const roofTarget = state.roofHold > 0 && !car.dead ? 1 : 0;
@@ -130,8 +107,7 @@ export function update(dt) {
     state.t += dt;
     state.spawnTimer -= dt;
     if (state.spawnTimer <= 0) {
-      state.spawnTimer = rand(3.5, 6);
-      sceneryExplosion();
+      state.spawnTimer = sceneryExplosion() ? rand(3.5, 6) : 0.7;
     }
   }
 

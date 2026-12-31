@@ -3,9 +3,10 @@ import { api } from './api.js';
 import { COM_Y, STATIC } from './config.js';
 import { qAxis, qRot } from './math.js';
 import { car, state, wheels } from './state.js';
-import { hudEl, overlay, popup, showOverlay } from './dom.js';
+import { hudEl, overlay, showOverlay } from './dom.js';
 import { HEAL_T, REP_DENT, REP_MARKS, clearDents, dents } from './damage.js';
 import { loose } from './wreck.js';
+import { throwEnd } from './throws.js';
 import { startEngine, stopEngine } from './engine-sound.js';
 
 export function placeCar(x, z, yaw) {
@@ -18,6 +19,7 @@ export function placeCar(x, z, yaw) {
   car.flippedTime = 0;
   car.steer = 0;
   car.air = null;
+  car.tumble = 0;
   car.loop = null;
   car.heading = [Math.sin(yaw), 0, Math.cos(yaw)];
   car.camDir = car.heading.slice();
@@ -33,6 +35,7 @@ export function start() {
   state.missiles = [];
   state.jump = null;
   clearDents();
+  for (const b of loose) if (b.thrown) throwEnd(b);
   loose.length = 0;
   state.recentBooms = [];
   car.wheelsOff = false; car.detachQ = null; car.offWheels = null; car.ubOff = null; car.shed = null;
@@ -55,6 +58,7 @@ export function repairCar() {
   const high = car.pos[1] - COM_Y - api.heightAt(car.pos[0], car.pos[2]) > 1.2;
   const poseOk = !car.dead && (high || qRot(car.q, [0, 1, 0])[1] > 0.6);
   state.health = 100;
+  for (const b of loose) if (b.thrown) throwEnd(b);
   loose.length = 0;
   car.wheelsOff = false; car.detachQ = null; car.offWheels = null; car.ubOff = null; car.shed = null;
   car.landSoft = 0;
@@ -70,7 +74,6 @@ export function repairCar() {
   car.healFrom.yaw = yaw;
   car.healFrom.placed = poseOk;
   car.healT = poseOk ? REP_DENT + REP_MARKS : HEAL_T;
-  popup('REPAIRING');
 }
 
 function toMenu() {
@@ -91,18 +94,17 @@ export function stepRound(dt) {
   state.clock -= dt;
   if (state.clock > 0) return;
   // a trick already under way when the time runs out still counts
-  if ((car.air || state.twoPending) && !car.dead && state.clock > -LAST_TRICK_T) return;
+  if (car.air && !car.dead && state.clock > -LAST_TRICK_T) return;
   endRound();
 }
 
 function endRound() {
-  const final = Math.floor(state.score), record = final > bestRound();
+  const final = Math.floor(state.score);
   // the oldest rounds are dropped, never the best one
   const all = [...state.rounds, { s: final, at: Date.now() }], top = Math.max(...all.map((r) => r.s));
   while (all.length > ROUNDS_KEPT) all.splice(all[0].s === top ? 1 : 0, 1);
   state.rounds = all;
   try { localStorage.setItem('boomrun.rounds', JSON.stringify(all)); } catch (_) { /* storage unavailable */ }
-  popup(record ? `TIME!  NEW RECORD  ${final}` : `TIME!  SCORE ${final}`, true);
   newRound();
 }
 
@@ -110,6 +112,7 @@ function newRound() {
   state.clock = ROUND_T;
   state.score = 0;
   state.bonus = 0;
+  state.ammo = 3; state.reload = 0;
 }
 
 export function resetUpright() {

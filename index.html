@@ -11,6 +11,8 @@
   <meta name="theme-color" content="#07080c" />
   <title>Boom Run — WebGPU</title>
   <meta name="claude:search" content="Boom Run is a third-person 4x4 driving game rendered with WebGPU: dodge falling bombs whose red rings mark the impact, while volumetric fireballs and smoke erupt around you. Drive endless rolling hills with ramps, quarter-pipes and banked curves, do flips for stunt points, drift and leave skid marks. Works with keyboard or touch controls on phones." />
+  <link rel="preload" href="assets/fonts/DSEG7Classic-BoldItalic.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="assets/fonts/DSEG14Classic-BoldItalic.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="style.css" />
   <!-- the game's modules, fetched together instead of one import level at a time -->
   <link rel="modulepreload" href="src/game/air.js">
@@ -25,6 +27,8 @@
   <link rel="modulepreload" href="src/game/dom.js">
   <link rel="modulepreload" href="src/game/engine-sound.js">
   <link rel="modulepreload" href="src/game/flow.js">
+  <link rel="modulepreload" href="src/game/glass.js">
+  <link rel="modulepreload" href="src/game/throws.js">
   <link rel="modulepreload" href="src/game/hud.js">
   <link rel="modulepreload" href="src/game/index.js">
   <link rel="modulepreload" href="src/game/input.js">
@@ -64,13 +68,11 @@
 
   <div id="hud" hidden>
     <div class="hud-top">
-      <div class="hud-block time"><span class="lbl">TIME</span><span id="hudTime">3:00</span></div>
-      <div class="hud-block score"><span class="lbl">SCORE</span><span id="hudScore">0</span><span id="hudBest" class="best"></span></div>
+      <div class="hud-block time"><span class="lbl">TIME</span><span id="hudTime" class="lcd">3:00</span></div>
+      <div class="hud-block score"><span class="lbl">SCORE</span><span id="hudScore" class="lcd">!!!!0</span><span id="hudBest" class="best"></span></div>
     </div>
     <div id="dashSlot"></div>
     <div id="fpsMeter">-- fps</div>
-    <div id="hudBal"><div class="bal-zone"></div><div id="hudBalNeedle"></div><span>BALANCE</span></div>
-    <div id="hudPopup"></div>
     <div class="hud-keys"><kbd>↑</kbd><kbd>↓</kbd><kbd>←</kbd><kbd>→</kbd> drive · <kbd>Shift</kbd> boost · <kbd>F</kbd> missiles · <kbd>Space</kbd> handbrake · <kbd>Enter</kbd> slow-mo (hold) · <kbd>R</kbd> reset</div>
   </div>
 
@@ -136,6 +138,8 @@
     <label class="check"><input type="checkbox" data-algo="detail" /> Detail carried by the smoke</label>
     <label class="check"><input type="checkbox" data-algo="light" /> Fire light through the smoke</label>
     <label class="check"><input type="checkbox" data-algo="colour" /> Real fire colours</label>
+    <label class="check"><input type="checkbox" data-algo="crust" /> Cracked fire lobes</label>
+    <label class="check"><input type="checkbox" data-algo="sheets" /> Flame sheets</label>
     <label class="check"><input type="checkbox" id="boomParticles" checked /> Explosion particles</label>
     <label class="check"><input type="checkbox" id="rival" checked /> Rival car</label>
     <label class="check"><input type="checkbox" id="sound" checked /> Sound (delayed by distance)</label>

@@ -17,10 +17,10 @@ export const state = {
   farTimer: 3,
   missiles: [],
   fireCooldown: 0,
+  ammo: 3, reload: 0,       // missiles left in the launcher; seconds until the next one is back
   launcher: 1,
   deadTimer: 0,
   attractTimer: 1.5,
-  popupTimer: 0,
 };
 export let car = {
   pos: [0, 0, -12], vel: [0, 0, 0], q: Q_ID.slice(), angVel: [0, 0, 0],

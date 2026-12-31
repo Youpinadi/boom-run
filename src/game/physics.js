@@ -7,7 +7,7 @@ import { BOX_C, addDent } from './damage.js';
 import { down, rumble, touch } from './input.js';
 import { resetUpright } from './flow.js';
 import { shedAt, wreckCar } from './wreck.js';
-import { airKick, landJump } from './air.js';
+import { TUMBLE_T, airKick, airTrim, landJump } from './air.js';
 import { metalCrunch } from './crash-sound.js';
 import { impactMark } from './tires.js';
 import { hitRocks, rockBump } from './rocks.js';
@@ -27,6 +27,9 @@ function invI(t) {
 export function physicsStep(h) {
   car.dentCooldown = (car.dentCooldown || 0) - h;
   car.shedCd = (car.shedCd || 0) - h;
+  // the speed just before a hit: follows any gain at once, a loss with a short delay (what breaks off keeps it)
+  if (!car.vPre || len(car.vel) >= len(car.vPre)) car.vPre = car.vel.slice();
+  else { const k = 1 - Math.exp(-h / 0.12); car.vPre = car.vPre.map((x, i) => x + (car.vel[i] - x) * k); }
   const up = qRot(car.q, [0, 1, 0]);
   const fwd = qRot(car.q, [0, 0, 1]);
   const fl = Math.hypot(fwd[0], fwd[2]);
@@ -243,7 +246,6 @@ export function physicsStep(h) {
   {
     const lv = qRot(car.q, [1, 0, 0]);
     const rollRate = dot(car.angVel, fwd);
-    car.sideWheels = false; car.balOn = false;
     if (contacts >= 1 && !car.dead) {
       const e = 1.2, gx = api.heightAt(car.pos[0] + e, car.pos[2]) - api.heightAt(car.pos[0] - e, car.pos[2]);
       const gz = api.heightAt(car.pos[0], car.pos[2] + e) - api.heightAt(car.pos[0], car.pos[2] - e);
@@ -274,6 +276,7 @@ export function physicsStep(h) {
   }
 
   airKick(h, contacts, fwd);
+  airTrim(h, contacts, fwd);
   // Otherwise the car follows pure ballistics once airborne (gravity, drag, its own spin)
   car.angVel = scale(car.angVel, Math.exp(-(contacts ? 1.2 : 0.12) * h));
 
@@ -315,7 +318,7 @@ export function physicsStep(h) {
     if (!SIM_AI && -vn > 3.5 && shell && (car.dentCooldown || 0) <= 0) {   // body points only, not bump stops (the rival is invincible)
       // impact on the body (roof landing, nose-dive, rollover): crumple it and take damage
       const hit = -vn - 3.5;
-      addDent(sub(pl, BOX_C), Math.min(0.42, 0.07 + hit * 0.05), 0.6 + Math.min(0.5, hit * 0.06));
+      addDent(sub(pl, BOX_C), Math.min(0.42, 0.07 + hit * 0.05), 0.6 + Math.min(0.5, hit * 0.06), qRot(qConj(car.q), scale(n, -1)));
       car.dentCooldown = 0.12;
       if (!SIM_AI) { const q = Math.min(1, len(car.vel) / 25); rumble(0.35 + 0.65 * q, 0.5 * q, 130 + 220 * q); }
       metalCrunch(Math.min(1, 0.25 + hit * 0.09));
@@ -341,8 +344,13 @@ export function physicsStep(h) {
   const wasGrounded = car.grounded;
   car.contacts = contacts;
   car.grounded = contacts > 0 || bodyHit;
+  // After a crash the car tumbles: its bounces aren't jumps, until it has been back on its wheels for a moment
+  if (!SIM_AI) {
+    if (shellHit && up[1] < 0.6) car.tumble = TUMBLE_T;
+    else if (car.tumble > 0 && contacts >= 3 && up[1] > 0.6) car.tumble -= h;
+  }
   if (wasGrounded && !car.grounded && driving) {
-    car.air = { t: 0, pitch: 0, yaw: 0, roll: 0, x0: car.pos[0], z0: car.pos[2] };
+    car.air = { t: 0, pitch: 0, yaw: 0, roll: 0, x0: car.pos[0], y0: car.pos[1], z0: car.pos[2], tumble: !SIM_AI && car.tumble > 0 };
   }
   if (car.air) {
     // land only once all four wheels are down (or the body hits): a 2-wheel touch keeps the jump going
@@ -372,9 +380,10 @@ export function physicsStep(h) {
     }
     if (car.air && car.air.landing === undefined && !car.grounded) {
       car.air.t += h;
+      car.air.top = Math.max(car.air.top || 0, car.pos[1] - car.air.y0);   // height gained since takeoff
       // The rear wheels leave the lip after the front ones and kick the nose down, which would send every jump
       // into a nose-dive. So, once clear of the ground, the pitch rate is set to follow the arc of the jump.
-      // Only the pitch: roll and yaw are whatever the takeoff gave, and nothing turns the car after that.
+      // Only the pitch: roll and yaw are whatever the takeoff gave, and after that the player can only speed them up or slow them down.
       if (!car.air.arc && car.air.t > 0.05) {
         car.air.arc = true;
         const v2 = dot(car.vel, car.vel);

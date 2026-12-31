@@ -19,6 +19,9 @@
     detail: 4,   // detail noise carried by the gas (Neyret 2003, "Advected Textures")
     light: 8,    // fire light diffusing through the smoke (Stam 1995), sun light in scattering octaves (Wrenninge et al. 2013)
     colour: 16,  // flame colour from Planck's law
+    crust: 32,   // several bursting lobes, their cooled crust cracked open over the white-hot gas underneath
+    sheets: 64,  // fuel burns only where it meets oxygen, in thin sheets around a starved, sooty core (after Nielsen et al. 2019 / 2022);
+                 // turbulence fed into the gas at several scales (Kim et al. 2008, Edholm et al. 2023)
   };
   const SIM_COMMON = /* wgsl */ `
 struct Sim {
@@ -112,6 +115,20 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     v += dt * S.vort * select(1.0, 0.6, algo(1u)) * S.cellSize * cross(eta / len, w) * (0.35 + presence);
   }
 
+  // Turbulence below what the grid produces by itself: swirling flows (divergence-free) at three scales, each finer
+  // one weaker, as strong as the hot gas is fast
+  if (algo(64u) && s.g > 0.15) {
+    var f = vec3f(0.0);
+    var q = p * 0.9 + vec3f(0.0, -S.time * 1.7, S.time * 0.6);
+    var amp = 1.0;
+    for (var o = 0; o < 3; o++) {
+      f += amp * vec3f(sin(q.z + 1.3 * sin(q.x * 0.31)) + cos(q.y * 0.83), sin(q.x) + cos(q.z * 0.83), sin(q.y) + cos(q.x * 0.83));
+      q = q.zxy * 1.93 + vec3f(1.7, 4.1, 2.9) + S.time * 0.8;
+      amp *= 0.62;
+    }
+    v += dt * f * min(length(v), 14.0) * 1.1 * smoothstep(0.15, 0.8, s.g);
+  }
+
   // Ambient wind (horizontal relaxation)
   let k = 1.0 - exp(-0.3 * dt);
   v.x += (S.wind.x - v.x) * k;
@@ -132,9 +149,11 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
       if (dist < R) {
         let fall = 1.0 - smoothstep(R * 0.25, R, dist);
         let q = p * 0.45 + e0.xyz;
+        // some directions burst out much faster than others: that is what drives the lobes apart
+        let jet = select(1.0, 0.35 + 1.5 * smoothstep(0.3, 0.72, vnoise3(d / max(dist, 0.01) * 1.7 + e0.xyz * 0.61)), algo(32u));
         let jitter = vec3f(vnoise3(q), vnoise3(q + 13.1), vnoise3(q + 27.3)) - 0.5;
         let dir = d / max(dist, 1e-3);
-        let blastVel = (dir + jitter * 1.2) * e1.w * (1.0 - age / blastDur);
+        let blastVel = (dir + jitter * 1.2) * e1.w * jet * (1.0 - age / blastDur);
         v = mix(v, blastVel, fall);
       }
     }
@@ -172,6 +191,26 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
       let inside = 1.0 - smoothstep(0.5, 1.8, r);
       v = mix(v, pb.xyz, inside * 0.8);
       v += normalize(d + vec3f(0.0, 0.3, 0.0) * pa.w) * (length(pb.xyz) * 0.35 + 0.6) * inside;
+    }
+  }
+
+  // A missile tearing through a fireball (amount < 0: its speed): the gas in its way is thrown aside, the rest is
+  // dragged along behind it
+  let tn = i32(S.trailInfo.x);
+  for (var i = 0; i < 16; i++) {
+    if (i >= tn) { break; }
+    let a = S.tr[2 * i];
+    let b = S.tr[2 * i + 1];
+    if (b.w >= 0.0) { continue; }
+    let ab = b.xyz - a.xyz;
+    let L = length(ab);
+    if (L < 1e-4) { continue; }
+    let d = p - (a.xyz + ab * saturate(dot(p - a.xyz, ab) / (L * L)));
+    let r = length(d);
+    if (r < a.w * 1.8) {
+      let k = 1.0 - smoothstep(a.w * 0.5, a.w * 1.8, r);
+      v = mix(v, ab / L * -b.w * 0.75, k * 0.85);
+      v += d / max(r, 0.3) * -b.w * 0.45 * k * smoothstep(0.0, a.w * 0.5, r);
     }
   }
 
@@ -226,6 +265,11 @@ const SWELL = 0.22;   // volume gained per unit of fuel burnt
 fn burnRate(fuel: f32, temp: f32) -> f32 {
   let air = mix(1.0, 0.3, saturate(fuel * 0.8));
   return min(fuel / max(S.dt, 1e-3), S.burn * air * smoothstep(0.15, 0.45, temp));
+}
+// Oxygen left in a cell: fuel, and the soot of what already burnt, take the place of the air
+fn oxygen(fuel: f32, soot: f32) -> f32 { return saturate(1.0 - 0.62 * fuel - 0.12 * soot); }
+fn flameRate(fuel: f32, temp: f32, soot: f32) -> f32 {
+  return min(fuel / max(S.dt, 1e-3), S.burn * 0.8 * (0.06 + oxygen(fuel, soot)) * smoothstep(0.12, 0.4, temp));
 }
 `;
 
@@ -318,7 +362,8 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
 
   // Burning gas heats up and swells: the flames push the fireball outward from within
   let sc = textureLoad(scal, c, 0);
-  if (algo(2u)) { div -= SWELL * burnRate(sc.b, sc.g); }
+  if (algo(64u)) { div -= SWELL * 1.3 * flameRate(sc.b, sc.g, sc.r); }
+  else if (algo(2u)) { div -= SWELL * burnRate(sc.b, sc.g); }
 
   // Divergence source: expanding detonation gases (Feldman et al. 2003).
   // The pressure solve turns this into a physically consistent outward blast.
@@ -412,7 +457,19 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   var fuel = s.b;
   var dust = s.a;
 
-  if (algo(2u)) {
+  if (algo(64u)) {
+    let ox = oxygen(fuel, soot);
+    let burn = min(fuel, flameRate(fuel, temp, soot) * dt);
+    fuel -= burn;
+    temp += burn * 2.3;
+    // hot fuel without air cracks into soot; hot soot with air burns away
+    soot += burn * 0.7 + fuel * (1.0 - ox) * smoothstep(0.5, 1.4, temp) * 0.8 * dt;
+    let thin = exp(-SWELL * burn);
+    soot *= thin; fuel *= thin; dust *= thin;
+    soot *= exp(-0.8 * dt * ox * smoothstep(1.1, 2.0, temp));
+    temp *= exp(-0.32 * dt);
+    temp /= pow(1.0 + 0.16 * temp * temp * temp * dt, 1.0 / 3.0);
+  } else if (algo(2u)) {
     let burn = min(fuel, burnRate(fuel, temp) * dt);
     let rich = saturate(fuel * 0.8);
     fuel -= burn;
@@ -443,7 +500,8 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   dust = max(dust * keep - 0.12 * cold * dt, 0.0);
   fuel *= exp(-0.4 * dt);
 
-  // Missile exhaust: soot + a little heat deposited along each missile's path this frame
+  // Along each missile's path this frame. amount < 0: it bores a tunnel through the fireball; > 10: it comes out of it
+  // trailing flames; otherwise exhaust, soot and a little heat
   let tn = i32(S.trailInfo.x);
   for (var i = 0; i < 16; i++) {
     if (i >= tn) { break; }
@@ -453,14 +511,28 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     let t = saturate(dot(p - a.xyz, ab) / max(dot(ab, ab), 1e-6));
     let d = length(p - (a.xyz + ab * t));
     let r = a.w;
+    if (b.w < 0.0 && d < r * 2.2) {
+      // the air it lets in sets the gas around the tunnel alight again
+      let q = (d / r - 1.25) / 0.6;
+      let ring = exp(-q * q) * smoothstep(0.15, 0.6, soot + dust * 0.5 + temp * 0.3);
+      temp = max(temp, 2.1 * ring); fuel = max(fuel, 0.55 * ring);
+    }
     if (d < r) {
       // fade out near the domain walls so the trail never ends in a hard cut
       let cc = (p - S.domainMin) / S.cellSize;
       let edge = min(min(cc, S.dims - cc), vec3f(1e3, 1e3, 1e3));
       let wall = saturate((min(edge.x, edge.z) - 2.0) / 8.0) * saturate((S.dims.y - cc.y - 2.0) / 6.0);
       let k = (1.0 - smoothstep(r * 0.25, r, d)) * wall;
-      soot += b.w * k;
-      temp += 0.12 * k;
+      if (b.w < 0.0) {
+        let hole = exp(-k * 30.0 * dt);
+        soot *= hole; fuel *= hole; dust *= hole; temp *= mix(1.0, hole, 0.75);
+      } else if (b.w > 10.0) {
+        let h = (b.w - 10.0) * k;
+        temp = max(temp, 1.9 * h); fuel = max(fuel, 0.5 * h); soot = max(soot, 0.55 * h);
+      } else {
+        soot += b.w * k;
+        temp += 0.12 * k;
+      }
     }
   }
 
@@ -481,9 +553,24 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
       let dist = length(d);
       let lump = vnoise3(p * 0.35 + e0.xyz * 0.1) * 0.6 + vnoise3(p * 0.9 + 7.0) * 0.4;
       let R = e0.w * (0.7 + 0.6 * lump);
-      if (dist < R) {
-        let k = (1.0 - smoothstep(R * 0.4, R, dist)) * dt / inject;
+      var body = 1.0 - smoothstep(R * 0.4, R, dist);
+      if (algo(32u)) {
+        // a core with lobes bursting out of it, each its own ball: no two blasts have the same outline
+        body = 1.0 - smoothstep(0.34, 0.56, dist / e0.w + (0.5 - lump) * 0.3);
+        for (var j = 0; j < 7; j++) {
+          let q = e0.xyz * 0.37 + vec3f(f32(j) * 17.3, f32(j) * 5.1, f32(j) * 9.7);
+          let az = (f32(j) + hash3(q) * 0.8) * 2.39996;
+          let up = hash3(q + 3.1) * 1.15 - 0.2;
+          let dir = vec3f(cos(az) * sqrt(max(1.0 - up * up, 0.0)), up, sin(az) * sqrt(max(1.0 - up * up, 0.0)));
+          let lr = 0.26 + 0.24 * hash3(q + 7.7);
+          let ld = length(d / e0.w - dir * (0.6 + 0.38 * hash3(q + 1.9)));
+          body = max(body, 1.0 - smoothstep(lr * 0.6, lr * 1.1, ld + (0.5 - lump) * 0.22));
+        }
+      }
+      if (body > 0.0) {
+        let k = body * dt / inject;
         temp += 1.6 * ex.x * k;
+        if (algo(32u)) { temp = max(temp, 1.7 * ex.x * smoothstep(0.05, 0.6, body) * (1.0 - age / inject)); }     // white-hot from the very first instant
         fuel += e1.y * k;
         soot += e1.z * 0.9 * k;
         dust += ex.y * k;
@@ -583,6 +670,25 @@ fn billow(q: vec3f, near: f32) -> f32 {
   let n3 = textureSampleLevel(noise3, rsamp, np * 7.3 + vec3f(0.71, 0.43, 0.29), 0.0).r;
   return mix(nz, nz * 0.82 + n3 * 0.18, near);
 }
+// Swirls too small for the grid, as a displacement (m) of where the gas is looked up: folds the flame sheets
+fn swirl(q: vec3f, near: f32) -> vec3f {
+  let a = q * 0.075;
+  let n1 = textureSampleLevel(noise3, rsamp, a * 1.1 + vec3f(0.07, 0.41, 0.23), 0.0).rg;
+  let n2 = textureSampleLevel(noise3, rsamp, a * 1.7 + vec3f(0.57, 0.11, 0.83), 0.0).rg;
+  var d = (vec3f(n1.x, n2.x, n1.y) - 0.5) * vec3f(2.6, 2.6, 1.5);
+  if (near > 0.0) { let m = textureSampleLevel(noise3, rsamp, a * 4.3 + vec3f(0.33, 0.77, 0.19), 0.0).rg; d += near * (vec3f(m.x, m.y, 1.0 - m.x) - 0.5) * 1.0; }
+  return d;
+}
+// Cauliflower: big knobs carrying smaller ones, down to about ten centimetres. 1 = top of a knob, 0 = bottom of a crease
+fn knobs(q: vec3f, near: f32) -> f32 {
+  let np = q * 0.075;
+  let n1 = textureSampleLevel(noise3, rsamp, np * 0.8, 0.0).r;
+  let n2 = textureSampleLevel(noise3, rsamp, np * 2.3 + vec3f(0.31, 0.17, 0.53), 0.0).r;
+  let n3 = textureSampleLevel(noise3, rsamp, np * 5.6 + vec3f(0.71, 0.43, 0.29), 0.0).r;
+  var n = n1 * 0.44 + n2 * 0.38 + n3 * 0.18;
+  if (near > 0.0) { n += near * 0.16 * (textureSampleLevel(noise3, rsamp, np * 13.0 + vec3f(0.13, 0.67, 0.41), 0.0).g - 0.5); }
+  return saturate((n - 0.5) * 1.7 + 0.5);
+}
 fn hg(c: f32, g: f32) -> f32 { return (1.0 - g * g) / pow(1.0 + g * g - 2.0 * g * c, 1.5); }
 
 // Dust torn off the ground by the blast waves: a layer that follows the terrain, thrown up as the front goes by,
@@ -658,12 +764,8 @@ fn marchDust(ro: vec3f, rd: vec3f, tEnd: f32, jitter: f32) -> Dust {
   t1 = min(t1, tEnd);
   if (t >= t1) { return o; }
   let e = ro.xz + rd.xz * t1;
-  // the colour of the ground it's lifted from: soil, sand, red clay, white salt or black gravel
-  let bm = biome(e);
-  var tint = mix(vec3f(0.36, 0.235, 0.15), vec3f(0.44, 0.345, 0.24), sandAt(e));
-  tint = mix(tint, vec3f(0.42, 0.2, 0.115), saturate(bm.x));
-  tint = mix(tint, vec3f(0.56, 0.52, 0.45), saturate(bm.y));
-  tint = mix(tint, vec3f(0.13, 0.12, 0.115), saturate(bm.z));
+  // the colour of the ground it's lifted from: soil, sand, red clay, white salt...
+  let tint = dustTint(e);
   let sun = sunDir();
   let cosT = dot(rd, sun);
   let ph = 0.6 + 0.16 * hg(cosT, 0.7) + 0.4 * hg(cosT, -0.25);
@@ -728,7 +830,9 @@ struct VolOut { @location(0) color: vec4f, @location(1) front: vec4f };
   var front = 60000.0;   // distance where the smoke becomes noticeably opaque (for particle sorting)
   var L = vec3f(0.0);
   if (tmax > tmin) {
-  let stepLen = G.volMin.w * G.volDims.w;
+  let crust = algo(32u);
+  let baseStep = G.volMin.w * G.volDims.w;
+  var stepLen = baseStep;
   var t = tmin + stepLen * jitter;
   let maxSteps = i32(G.volSize.w);
   let noiseDrift = vec3f(G.time * 0.05, -G.time * 0.12, G.time * 0.03);
@@ -736,6 +840,7 @@ struct VolOut { @location(0) color: vec4f, @location(1) front: vec4f };
   for (var i = 0; i < maxSteps; i++) {
     if (t > tmax || trans < 0.01) { break; }
     let p = ro + rd * t;
+    stepLen = baseStep;
     let uvw = (p - bmin) / G.volSize.xyz;
     // Empty-space skip on the 2x downsampled field (cheap, cache friendly)
     let low = textureSampleLevel(lowTex, samp, uvw, 0.0);
@@ -749,7 +854,16 @@ struct VolOut { @location(0) color: vec4f, @location(1) front: vec4f };
     // dense cores stay solid.
     let nearDetail = 1.0 - smoothstep(25.0, 70.0, t);
     var nz = 0.0;
-    if (algo(4u)) {
+    if (crust) {
+      stepLen = baseStep * 0.6;   // thin steps inside the gas: the small knobs stay crisp
+      if (algo(4u)) {
+        let wa = G.smoke.x;
+        var m = 0.0;
+        if (wa > 0.03) { m += wa * (knobs(p + textureSampleLevel(carryA, samp, uvw, 0.0).xyz, nearDetail) - 0.5); }
+        if (wa < 0.97) { m += (1.0 - wa) * (knobs(p + textureSampleLevel(carryB, samp, uvw, 0.0).xyz + vec3f(5.3, 2.1, 8.7), nearDetail) - 0.5); }
+        nz = saturate(0.5 + m / sqrt(wa * wa + (1.0 - wa) * (1.0 - wa)));
+      } else { nz = knobs(p + noiseDrift, nearDetail); }
+    } else if (algo(4u)) {
       let wa = G.smoke.x; let wb = 1.0 - wa;
       var m = 0.0;
       if (wa > 0.03) { m += wa * (billow(p + textureSampleLevel(carryA, samp, uvw, 0.0).xyz, nearDetail) - 0.5); }
@@ -758,14 +872,14 @@ struct VolOut { @location(0) color: vec4f, @location(1) front: vec4f };
     } else { nz = billow(p + noiseDrift, nearDetail); }
     // Level-set style remap: noise + coverage above a threshold -> crisp billow surfaces
     let cover = saturate(rawD * 1.6);
-    let shapeN = saturate((nz + cover - 0.95) * 4.0);
+    let shapeN = saturate((nz + cover - 0.95) * select(4.0, 7.0, crust));
     // gas right against the lens is thinned out: driving through a fireball no longer fills the view
     let nearF = smoothstep(1.0, 11.0, t);
     // fade out against the walls of the simulation box with a ragged edge: no flat-topped, boxy fireballs
     let e3 = min(uvw, 1.0 - uvw);
     let edgeD = min(min(e3.x, e3.z), e3.y * 0.7) + (nz - 0.5) * 0.06;
     let boxF = smoothstep(0.0, 0.09, edgeD);
-    let dens = shapeN * saturate(rawD * 3.0) * 1.3 * nearF * boxF;
+    let dens = shapeN * saturate(rawD * 3.0) * select(1.3, 2.4, crust) * nearF * boxF;
     let sigma = dens * EXT;
 
     // Emission: incandescent gas/soot, hot pockets modulated by the detail noise
@@ -775,6 +889,24 @@ struct VolOut { @location(0) color: vec4f, @location(1) front: vec4f };
     let fold = mix(1.35, 0.7, smoothstep(0.35, 0.8, nz));
     var emis = fireColor(x) * (x * x * x * x) * 38.0 * fold * saturate(0.25 + dens * 3.0) * nearF * boxF;
     if (algo(16u)) { emis = blackbody(te) * 7.5 * fold * saturate(0.12 + dens * 3.0) * nearF * boxF; }
+
+    if (crust) {
+      // the knobs have cooled into a dull crust; between them the cracks open onto the hot gas inside
+      let crack = 1.0 - smoothstep(0.3, 0.68, nz);
+      let deep = smoothstep(0.1, 0.9, low.r);              // the outer skin mixes with air and cools first
+      let tc = temp * mix(0.36, 1.22, crack) * mix(0.66, 1.05, deep);
+      emis = blackbody(tc) * vec3f(1.0, 0.92, 0.6) * 3.4 * sigma;
+      if (algo(64u)) {
+        // the flame itself: a thin sheet where the mixture of fuel and air is right, wrinkled by the small swirls
+        let cq = p + select(noiseDrift, textureSampleLevel(carryA, samp, uvw, 0.0).xyz * G.smoke.x + textureSampleLevel(carryB, samp, uvw, 0.0).xyz * (1.0 - G.smoke.x), algo(4u));
+        let g = textureSampleLevel(scal, samp, uvw + swirl(cq, nearDetail) / G.volSize.xyz, 0.0);
+        let m = log2(max(g.b, 1e-3) / 0.3);
+        let sheet = exp(-m * m * 2.0) * smoothstep(0.25, 0.8, g.g);
+        let starved = smoothstep(0.5, 1.3, g.b);                    // no air in there: hot but sooty and dull
+        let tf = g.g * mix(0.32, 0.95, crack) * mix(1.0, 0.5, starved) + sheet * (0.2 + 0.85 * crack);
+        emis = blackbody(tf) * vec3f(1.0, 0.92, 0.6) * 2.9 * sigma;
+      }
+    }
 
     // Lighting from the low-res field: sun shadow march, ambient occlusion, fire glow
     let od = low.b;                 // precomputed toward the sun in the low-res pass
@@ -800,12 +932,13 @@ struct VolOut { @location(0) color: vec4f, @location(1) front: vec4f };
     let glowT = low.g;
     var glow = fireColor(saturate(glowT * 0.45)) * glowT * glowT * 1.6;
     if (algo(8u)) { glow = textureSampleLevel(radTex, samp, uvw, 0.0).rgb * 1.5; }
-    let pointL = explosionLightSoft(p, -rd) * ao * 0.5;
+    var pointL = explosionLightSoft(p, -rd) * ao * 0.5;
+    if (crust) { glow *= vec3f(0.42, 0.3, 0.22); pointL *= vec3f(0.12, 0.08, 0.05); }   // the crust stays dark against its cracks
 
     let dustFrac = (s.a * 0.5) / max(rawD, 1e-4);
     // soot is darker and slightly blue-grey, with uneven patches; dust is warm and bright
     let soot = mix(vec3f(0.09, 0.088, 0.09), vec3f(0.26, 0.245, 0.23), nz);
-    let albedo = mix(soot, vec3f(0.55, 0.46, 0.36), dustFrac);
+    let albedo = mix(select(soot, mix(vec3f(0.13, 0.1, 0.085), vec3f(0.42, 0.335, 0.27), nz), crust), vec3f(0.55, 0.46, 0.36), dustFrac);
     let ambient = G.sky2.xyz * (0.35 + 0.65 * ao) * (0.6 + 0.4 * uvw.y);
     let scat = albedo * (G.sky1.xyz * sunT * phase * mix(0.6, 1.0, powder) + ambient + glow + pointL);
 

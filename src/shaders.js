@@ -33,6 +33,7 @@
   const QS = new URLSearchParams(location.search);   // debug: ?clouds=<style>&cover=<0.14..0.47>
   const ST = STYLES.find((t) => t.name === QS.get('clouds')) || STYLES[Math.floor(Math.random() * STYLES.length)];
   const jit = (v) => v * R(0.8, 1.25);
+  const coverOf = (t) => Math.min(0.47, Math.max(0.14, QS.has('cover') ? +QS.get('cover') : cover + t.coverAdj));
   const CS = { map: jit(ST.map), shape: jit(ST.shape), tower: ST.tower, erode: jit(ST.erode), stretch: ST.stretch, flat: ST.flat,
     rot: R(0, Math.PI * 2), name: ST.name };
   const SKY = {
@@ -40,9 +41,32 @@
     sunCol: [2.5 - warm * 0.1, 1.85 - warm * 0.25, 1.2 - warm * 0.3],
     horizon: [0.64 + haze * 0.08 + warm * 0.05, 0.53 + haze * 0.06, 0.45 + haze * 0.02 - warm * 0.05],
     zenith: [0.15 + haze * 0.08, 0.24 + haze * 0.06, 0.44 - haze * 0.04],
-    cover: Math.min(0.47, Math.max(0.14, QS.has('cover') ? +QS.get('cover') : cover + ST.coverAdj)), seed: [R(-5, 5), R(-5, 5)], wind: [Math.cos(windA) * windS, Math.sin(windA) * windS],
+    cover: coverOf(ST), seed: [R(-5, 5), R(-5, 5)], wind: [Math.cos(windA) * windS, Math.sin(windA) * windS],
     base: R(ST.base[0], ST.base[1]), thick: R(ST.thick[0], ST.thick[1]), style: CS,
   };
+  // ---- The sky follows the regions of the ground: each has its own kind of clouds (plain soil: this visit's own), and
+  // one kind morphs into the next. The pattern sizes can't slide from one value to another (the whole sky would rush
+  // past), so the two patterns are blended; everything else (height, thickness, towers, wisps, cover) simply glides.
+  {
+    const kind = (name, o) => { const t = Object.assign({}, STYLES.find((q) => q.name === name), o);
+      return { name: t.name, map: 0.00006 * jit(t.map), shape: 0.00024 * jit(t.shape), stretch: t.stretch, base: R(t.base[0], t.base[1]), thick: R(t.thick[0], t.thick[1]),
+        tower: t.tower, flat: t.flat, erode: jit(t.erode), cover: coverOf(t), bg: t.bg ?? 1 }; };
+    const own = { name: CS.name, map: 0.00006 * CS.map, shape: 0.00024 * CS.shape, stretch: CS.stretch, base: SKY.base, thick: SKY.thick, tower: CS.tower, flat: CS.flat, erode: CS.erode, cover: SKY.cover, bg: 1 };
+    // same order as the regions: plain, red clay, salt, volcanic, meadow, savanna, badlands, mossy stone, dunes
+    const KINDS = QS.has('clouds') ? [own] : [own, kind('cumulus'), kind('streaks'), kind('stratocumulus', { coverAdj: -0.16, thick: [900, 1300] }), kind('popcorn'),
+      kind('towering'), kind('scattered giants'), kind('stratocumulus'), kind('streaks', { coverAdj: 0.1, stretch: 6, bg: 0.45, erode: 1.9 })];
+    const MORPH = 12;      // seconds from one sky to the next
+    const m = SKY.morph = { a: own, b: own, k: 1, want: 0, kinds: KINDS };
+    SKY.stepClouds = (dt) => {
+      const goal = KINDS[m.want] || own;
+      if (m.k >= 1 && goal !== m.b) { m.a = m.b; m.b = goal; m.k = 0; }
+      else if (m.k < 1 && goal === m.a) { [m.a, m.b] = [m.b, m.a]; m.k = 1 - m.k; }     // turned back halfway
+      m.k = Math.min(1, m.k + dt / MORPH);
+      const { a, b } = m, t = ramp(0, 1, m.k), at = (c) => a[c] + (b[c] - a[c]) * t;
+      SKY.dayL.cover = at('cover'); SKY.nightL.cover = Math.max(SKY.dayL.cover + 0.2, 0.66);
+      return [a.map, a.shape, a.stretch, t, b.map, b.shape, b.stretch, at('bg'), at('base'), at('base') + at('thick'), at('tower'), at('flat'), at('erode'), 0, 0, 0];
+    };
+  }
   // ---- Night mode (remembered, or ?night=1/0): the sun becomes a big moon, cool dim light, stars
   let NIGHT = false;
   try { NIGHT = localStorage.getItem('boomrun.night') === '1'; } catch (e) { /* storage blocked */ }
@@ -119,6 +143,10 @@ struct Globals {
   puffs: array<vec4f, 6>,        // dust under the car after a smooth landing: x, z, age, strength (0 = none)
   partsB: vec4f,                 // torn-off car parts: circle around all their shadows (x, z, radius), count
   parts: array<vec4f, 64>,       // two per part: shadow centre x, z, strength, softness; inverse shape matrix (xx, xz, zz)
+  cloudA: vec4f,                 // clouds of the region being left: map frequency, billow frequency, stretch; w = blend towards cloudB
+  cloudB: vec4f,                 // clouds of the region being entered: same; w = amount of background clouds
+  cloudH: vec4f,                 // bottom and top of the layer (m), how tall they tower, flat tops
+  cloudE: vec4f,                 // x = wispy edges
 };
 
 // 64 bytes. kind: 0 fire, 1 smoke, 2 spark, 3 debris, 4 dust, 5 flash
@@ -255,26 +283,28 @@ fn roadHeight(z: f32) -> f32 {
 }
 // Where grass grows (shared by the ground colors and the 3D blades): (coverage, lushness)
 // Surface regions (a few hundred meters across, different per world): red clay with dried-mud cracks,
-// white salt/chalk flats, black volcanic gravel, lush meadow. x: clay, y: salt, z: volcanic, w: meadow
+// white salt/chalk flats, black volcanic gravel, lush meadow, golden savanna, badlands striped with coloured
+// layers, mossy stone, orange dunes
 fn fn_biomeType(c: vec2i) -> i32 {
+  // now and then, a sand desert about a kilometre wide
+  if (hashI(vec2i(floor(vec2f(c) / 3.0)) + vec2i(91, 517)) < 0.12) { return 8; }
   let r = hashI(c + vec2i(7, 733));
-  if (r < 0.34) { return 0; }
-  if (r < 0.52) { return 1; }
-  if (r < 0.66) { return 2; }
-  if (r < 0.8) { return 3; }
-  return 4;
+  if (r < 0.16) { return 0; }
+  if (r < 0.28) { return 1; }
+  if (r < 0.37) { return 2; }
+  if (r < 0.46) { return 3; }
+  if (r < 0.57) { return 4; }
+  if (r < 0.70) { return 5; }
+  if (r < 0.81) { return 6; }
+  if (r < 0.91) { return 7; }
+  return 8;
 }
-fn biomeOneHot(t: i32) -> vec4f {
-  if (t == 1) { return vec4f(1.0, 0.0, 0.0, 0.0); }
-  if (t == 2) { return vec4f(0.0, 1.0, 0.0, 0.0); }
-  if (t == 3) { return vec4f(0.0, 0.0, 1.0, 0.0); }
-  if (t == 4) { return vec4f(0.0, 0.0, 0.0, 1.0); }
-  return vec4f(0.0);
-}
+// a: x clay, y salt, z volcanic, w meadow; b: x savanna, y striped badlands, z mossy stone, w dunes
+struct Bio { a: vec4f, b: vec4f };
 // One surface per area: large irregular regions (~300 m, Voronoi with warped borders), each a single
-// type, with a narrow blend at the border. 0 = plain soil (most common), 1..4 as above.
+// type, with a narrow blend at the border. 0 = plain soil, 1..8 as above.
 const BIOME_CELL = 320.0;
-fn biome(xz: vec2f) -> vec4f {
+fn biome(xz: vec2f) -> Bio {
   let w = xz + TOFF * 0.7 + (vec2f(gnoise(xz * 0.005 + vec2f(3.0, 7.0)), gnoise(xz * 0.005 + vec2f(11.0, 2.0))) - 0.5) * 150.0
         + (vec2f(gnoise(xz * 0.02 + vec2f(5.0, 1.0)), gnoise(xz * 0.02 + vec2f(2.0, 9.0))) - 0.5) * 30.0
         + (vec2f(gnoise(xz * 0.07 + vec2f(8.0, 3.0)), gnoise(xz * 0.07 + vec2f(1.0, 6.0))) - 0.5) * 14.0;
@@ -293,37 +323,50 @@ fn biome(xz: vec2f) -> vec4f {
       d1 = min(d1, d);
     }
   }
-  var acc = vec4f(0.0); var ws = 0.0;
+  var acc = array<f32, 9>(); var ws = 0.0;
   for (var j = -1; j <= 1; j++) {
     for (var i = -1; i <= 1; i++) {
       let e = (ds[(j + 1) * 3 + i + 1] - d1) * BIOME_CELL * 0.5;  // meters behind the nearest border
       let wt = exp(-e / 14.0);
-      acc += biomeOneHot(fn_biomeType(vec2i(c) + vec2i(i, j))) * wt;
+      acc[fn_biomeType(vec2i(c) + vec2i(i, j))] += wt;
       ws += wt;
     }
   }
   let road = smoothstep(ROAD_HW + 2.0, ROAD_HW + 14.0, abs(roadSD(xz)));
-  return acc / ws * mix(0.35, 1.0, road);
+  let k = mix(0.35, 1.0, road) / ws;
+  return Bio(vec4f(acc[1], acc[2], acc[3], acc[4]) * k, vec4f(acc[5], acc[6], acc[7], acc[8]) * k);
 }
-// Desert (0..1): red clay, salt flats and sand drifts. No puddles, no grass.
+// Desert (0..1): red clay, salt flats, badlands, dunes and sand drifts. No puddles, no grass.
 fn sandAt(xz: vec2f) -> f32 { return smoothstep(0.48, 0.72, fbm(xz * 0.018 + vec2f(40.0, 2.0), 4)); }
 fn desertAt(xz: vec2f) -> f32 {
   let bm = biome(xz);
-  return saturate(max(bm.x + bm.y, sandAt(xz)));
+  return saturate(max(bm.a.x + bm.a.y + bm.b.y + bm.b.w, sandAt(xz)));
+}
+// Colour of the dust lifted from the ground (mirrored by groundTint() in world.js)
+fn dustTint(xz: vec2f) -> vec3f {
+  let bm = biome(xz);
+  var t = mix(vec3f(0.36, 0.235, 0.15), vec3f(0.44, 0.345, 0.24), sandAt(xz));
+  t = mix(t, vec3f(0.42, 0.2, 0.115), saturate(bm.a.x));
+  t = mix(t, vec3f(0.56, 0.52, 0.45), saturate(bm.a.y));
+  t = mix(t, vec3f(0.13, 0.12, 0.115), saturate(bm.a.z));
+  t = mix(t, vec3f(0.4, 0.29, 0.15), saturate(bm.b.x));
+  t = mix(t, vec3f(0.46, 0.28, 0.19), saturate(bm.b.y));
+  t = mix(t, vec3f(0.2, 0.185, 0.14), saturate(bm.b.z));
+  return mix(t, vec3f(0.52, 0.31, 0.15), saturate(bm.b.w));
 }
 fn grassCover(xz: vec2f, slope: f32, o: i32) -> vec2f {
   return grassCoverS(xz, slope, o, smoothstep(0.48, 0.72, fbm(xz * 0.018 + vec2f(40.0, 2.0), min(o, 4))));
 }
 fn grassCoverS(xz: vec2f, slope: f32, o: i32, mSand: f32) -> vec2f { return grassCoverB(xz, slope, o, mSand, biome(xz)); }
-fn grassCoverB(xz: vec2f, slope: f32, o: i32, mSand: f32, bm: vec4f) -> vec2f { return grassCoverR(xz, slope, o, mSand, bm, abs(roadSD(xz))); }
-fn grassCoverR(xz: vec2f, slope: f32, o: i32, mSand: f32, bm: vec4f, rd: f32) -> vec2f {
+fn grassCoverB(xz: vec2f, slope: f32, o: i32, mSand: f32, bm: Bio) -> vec2f { return grassCoverR(xz, slope, o, mSand, bm, abs(roadSD(xz))); }
+fn grassCoverR(xz: vec2f, slope: f32, o: i32, mSand: f32, bm: Bio, rd: f32) -> vec2f {
   // smaller, denser patches: higher frequency, sharper edge
   let grassN = fbm(xz * 0.21 + vec2f(90.0, 15.0), o);
-  let thr = 0.5 - bm.w * 0.12;                                   // meadows: bigger patches
+  let thr = 0.5 - bm.a.w * 0.12 - bm.b.x * 0.17 + bm.b.z * 0.06;     // meadows and savanna: bigger patches
   let m = smoothstep(thr, thr + 0.08, grassN) * (1.0 - smoothstep(0.2, 0.5, mSand)) * (1.0 - smoothstep(0.15, 0.35, slope))
         * smoothstep(ROAD_HW + 1.0, ROAD_HW + 3.0, rd)
-        * (1.0 - 0.9 * bm.z) * (1.0 - saturate(bm.x + bm.y) * 1.0);    // none on clay/salt, little on lava gravel
-  return vec2f(m, smoothstep(0.55, 0.78, grassN));
+        * (1.0 - 0.9 * bm.a.z) * (1.0 - saturate(bm.a.x + bm.a.y + bm.b.y + bm.b.w));    // none on bare desert, little on lava gravel
+  return vec2f(m, smoothstep(0.55, 0.78, grassN) * (1.0 - bm.b.x));        // savanna grass is all straw
 }
 
 const RAMP_CELL = 80.0;
@@ -704,6 +747,26 @@ fn rampAtR(xz: vec2f, rsd: f32) -> Ramp {   // rsd: roadSD(xz)
   return pick(pick(bigRamp(xz), smallRamp(xz)), roadsideRamp(xz, rsd));
 }
 
+// Sand dunes, blown by a steady wind: a long windward slope, a sharp crest, then a steep slip face at the angle sand
+// holds. Where a dune is low it moves faster, so its ends run ahead and it bends into a crescent
+fn duneField(p: vec2f) -> f32 {
+  let s = dot(p, vec2f(0.8, 0.6));
+  let t = dot(p, vec2f(-0.6, 0.8));
+  let a = gnoise(vec2f(s * 0.009, t * 0.018) + vec2f(4.0, 21.0));                    // strength of the dune here
+  let u = fract(s / 78.0 + (gnoise(p * 0.008 + vec2f(6.0, 2.0)) - 0.5) * 0.6 + (a - 0.5) * 0.4);
+  let x = u / 0.79;
+  let y = (1.0 - u) / 0.21;
+  let big = select(pow(max(y, 0.0), 1.2), x * x * (2.0 - x), u < 0.79) * (0.8 + 8.0 * smoothstep(0.2, 0.75, a));
+  // smaller ones in the hollows
+  let v = fract(dot(p, vec2f(0.9, 0.436)) / 23.0 + (gnoise(p * 0.025 + vec2f(3.0, 8.0)) - 0.5) * 0.7);
+  let z = v / 0.72;
+  let small = select((1.0 - v) / 0.28, z * z * (2.0 - z), v < 0.72) * 0.95 * smoothstep(0.4, 0.75, gnoise(p * 0.019 + vec2f(17.0, 5.0)))
+            * (1.0 - smoothstep(0.35, 0.6, u)) * smoothstep(0.0, 0.1, u);
+  // and a few great ones carrying the others
+  let great = gnoise(p * 0.0032 + vec2f(9.0, 14.0));
+  return big + small + great * great * 18.0 - 7.0;
+}
+
 fn baseHeightRaw(xz: vec2f, far: bool) -> f32 {
   let rsd = roadSD(xz);
   let rd = abs(rsd);
@@ -711,7 +774,8 @@ fn baseHeightRaw(xz: vec2f, far: bool) -> f32 {
   // Big rolling hills (~250 m) and medium undulations (~60 m) everywhere: no flat plain, no special origin
   let xo = xz + TOFF;
   var h = (fbm(xo * 0.0042 + vec2f(3.1, 7.7), 4) - 0.5) * 36.0;
-  h += (fbm(xo * 0.017 + vec2f(9.0, 1.0), 3) - 0.5) * 5.0;
+  let dune = smoothstep(0.02, 0.95, biome(xz).b.w) * smoothstep(16.0, 70.0, rd);
+  h += (fbm(xo * 0.017 + vec2f(9.0, 1.0), 3) - 0.5) * 5.0 * (1.0 - 0.8 * dune);
   // Ridged mountain ranges in some regions (the road goes around them). Broad and smooth enough for the car to
   // climb: a higher frequency, more octaves or more height quickly turns them into walls
   let region = smoothstep(0.55, 0.75, fbm(xo * 0.0006 + vec2f(41.0, 13.0), 3)) * smoothstep(30.0, 160.0, rd);
@@ -719,12 +783,13 @@ fn baseHeightRaw(xz: vec2f, far: bool) -> f32 {
     let ridge = 1.0 - abs(fbm(xo * 0.0015 + vec2f(5.0, 11.0), 3) * 2.0 - 1.0);
     h += ridge * ridge * 62.0 * region;
   }
+  if (dune > 0.0) { h += duneField(xo) * dune; }
   // Slightly calmer right at the start so the first jump is clean
   h *= mix(0.45, 1.0, smoothstep(20.0, 80.0, length(xz)));
   if (!far) {
     // Bumps and ruts you feel in the suspension (only in the fine near grid)
     h += ((gnoise(xz * 0.16 + vec2f(2.0, 5.0)) - 0.5) * 0.42 + (gnoise(xz * 0.55 + vec2f(7.0, 3.0)) - 0.5) * 0.06)
-         * smoothstep(ROAD_HW + 0.3, ROAD_HW + 4.0, rd);
+         * smoothstep(ROAD_HW + 0.3, ROAD_HW + 4.0, rd) * (1.0 - 0.85 * dune);
   }
   // The road: flat across, following its smooth profile; cuts and embankments blend back into the land
   let w = 1.0 - smoothstep(ROAD_HW + 1.2, ROAD_HW + 32.0, rd);   // wide, gentle cuts and embankments
@@ -1657,48 +1722,65 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   // Volumetric cumulus layer (sky). Needs \`noise3\` (tiling Worley fBm, r: coarse, g: fine) and \`rsamp\`.
   // ---------------------------------------------------------------------------
   const CLOUDS = /* wgsl */ `
-const CL_BOT = ${f(SKY.base)};
-const CL_TOP = ${f(SKY.base + SKY.thick)};
+fn clBot() -> f32 { return G.cloudH.x; }
+fn clTop() -> f32 { return G.cloudH.y; }
 const CL_SIGMA = 0.045;        // extinction per meter at density 1
 
 fn cloudWind() -> vec3f { return vec3f(G.time * ${f(SKY.wind[0])}, 0.0, G.time * ${f(SKY.wind[1])}); }
 
 // Weather map: where clouds are, and how tall they grow
 // rotate into the style frame and squash along one axis (wind-streaked styles)
-fn cloudFrame(xz: vec2f) -> vec2f {
+fn cloudRot(xz: vec2f) -> vec2f {
   let c = ${f(Math.cos(CS.rot))}; let s = ${f(Math.sin(CS.rot))};
-  let r = vec2f(c * xz.x - s * xz.y, s * xz.x + c * xz.y);
-  return vec2f(r.x / ${f(CS.stretch)}, r.y);
+  return vec2f(c * xz.x - s * xz.y, s * xz.x + c * xz.y);
 }
-fn cloudCoverage(xz: vec2f) -> f32 {
-  let w = cloudFrame(xz + cloudWind().xz) * ${f(0.00006 * CS.map)} + vec2f(${f(SKY.seed[0])}, ${f(SKY.seed[1])});
+// two noise patterns blended, without the loss of contrast of a plain average
+fn cloudMix(a: f32, b: f32, k: f32) -> f32 { return 0.5 + (mix(a, b, k) - 0.5) / sqrt(k * k + (1.0 - k) * (1.0 - k)); }
+// x: main clouds, y: background layer of scattered clouds at a fixed medium scale, so no region of the sky is ever empty
+fn cloudMap(r: vec2f, st: vec4f) -> vec2f {
+  let q = vec2f(r.x / st.z, r.y);
+  let w = q * st.x + vec2f(${f(SKY.seed[0])}, ${f(SKY.seed[1])});
   let a = textureSampleLevel(noise3, rsamp, vec3f(w, 0.37), 0.0).r;
   let b = textureSampleLevel(noise3, rsamp, vec3f(w * 3.1 + vec2f(0.3, 0.6), 0.71), 0.0).g;
-  let main = saturate((a * 0.7 + b * 0.3 - G.sky1.w) * 2.6);   // coverage blends with day/night
-  // background layer of scattered clouds at a fixed medium scale, so no region of the sky is ever empty
-  let w2 = cloudFrame(xz + cloudWind().xz) * 0.00013 + vec2f(${f(SKY.seed[1])}, ${f(SKY.seed[0])});
-  let c = textureSampleLevel(noise3, rsamp, vec3f(w2, 0.53), 0.0).r;
-  return max(main, saturate((c - 0.5) * 2.4) * 0.75);
+  let c = textureSampleLevel(noise3, rsamp, vec3f(q * 0.00013 + vec2f(${f(SKY.seed[1])}, ${f(SKY.seed[0])}), 0.53), 0.0).r;
+  return vec2f(a * 0.7 + b * 0.3, c);
+}
+fn cloudCoverage(xz: vec2f) -> f32 {
+  let r = cloudRot(xz + cloudWind().xz);
+  let k = G.cloudA.w;
+  var m: vec2f;
+  if (k >= 1.0) { m = cloudMap(r, G.cloudB); }
+  else {
+    let a = cloudMap(r, G.cloudA); let b = cloudMap(r, G.cloudB);
+    m = vec2f(cloudMix(a.x, b.x, k), cloudMix(a.y, b.y, k));
+  }
+  return max(saturate((m.x - G.sky1.w) * 2.6), saturate((m.y - 0.5) * 2.4) * 0.75 * G.cloudB.w);   // cover blends with day/night
+}
+fn cloudBillow(r: vec2f, y: f32, hf: f32, st: vec4f) -> f32 {
+  let q = vec3f(r.x / st.z, y, r.y) * st.y + vec3f(${f(SKY.seed[1])}, hf * 0.15, ${f(SKY.seed[0])});
+  return textureSampleLevel(noise3, rsamp, q, 0.0).r;
 }
 
 fn cloudDensity(p: vec3f, detail: bool) -> f32 {
-  let hf = (p.y - CL_BOT) / (CL_TOP - CL_BOT);
+  let hf = (p.y - clBot()) / (clTop() - clBot());
   if (hf <= 0.0 || hf >= 1.0) { return 0.0; }
   let cov = cloudCoverage(p.xz);
   if (cov < 0.02) { return 0.0; }
   // Cumulus profile: flat base, rounded tops that tower higher where coverage is dense
-  let top = mix(0.2 + 0.8 * cov * cov, 0.75 + 0.2 * cov, ${f(CS.flat)}) * ${f(CS.tower)} + ${f(1 - CS.tower)} * 0.35;
-  let prof = smoothstep(0.0, 0.06, hf) * (1.0 - smoothstep(top * mix(0.55, 0.85, ${f(CS.flat)}), top, hf));
+  let top = mix(0.2 + 0.8 * cov * cov, 0.75 + 0.2 * cov, G.cloudH.w) * G.cloudH.z + (1.0 - G.cloudH.z) * 0.35;
+  let prof = smoothstep(0.0, 0.06, hf) * (1.0 - smoothstep(top * mix(0.55, 0.85, G.cloudH.w), top, hf));
+  if (prof <= 0.0) { return 0.0; }
   let pw = p + cloudWind();
-  let pf = cloudFrame(pw.xz);
-  let q = vec3f(pf.x, pw.y, pf.y) * ${f(0.00024 * CS.shape)} + vec3f(${f(SKY.seed[1])}, 0.0, ${f(SKY.seed[0])});
-  let n = textureSampleLevel(noise3, rsamp, q + vec3f(0.0, hf * 0.15, 0.0), 0.0).r;
+  let pr = cloudRot(pw.xz);
+  let k = G.cloudA.w;
+  var n = cloudBillow(pr, pw.y, hf, G.cloudB);
+  if (k < 1.0) { n = cloudMix(cloudBillow(pr, pw.y, hf, G.cloudA), n, k); }
   let thr = 1.0 - cov * prof;
   var d = saturate((n - thr) / max(1.0 - thr, 0.05));
   if (detail && d > 0.0) {
     // Billowy erosion of the edges (stronger near the base)
     let dn = textureSampleLevel(noise3, rsamp, (p + cloudWind() * 1.6) * 0.0017, 0.0).g;
-    d = saturate((d - (1.0 - dn) * mix(0.32, 0.16, hf) * ${f(CS.erode)}) * 1.7);
+    d = saturate((d - (1.0 - dn) * mix(0.32, 0.16, hf) * G.cloudE.x) * 1.7);
   }
   return d;
 }
@@ -1710,9 +1792,9 @@ fn hgPhase(c: f32, g: f32) -> f32 {
 
 // Returns premultiplied cloud color + alpha along a sky ray
 fn marchClouds(ro: vec3f, rd: vec3f, jitter: f32) -> vec4f {
-  let t0 = max((CL_BOT - ro.y) / rd.y, 0.0);
+  let t0 = max((clBot() - ro.y) / rd.y, 0.0);
   if (t0 > 45000.0) { return vec4f(0.0); }
-  let t1 = min((CL_TOP - ro.y) / rd.y, t0 + 12000.0);
+  let t1 = min((clTop() - ro.y) / rd.y, t0 + 12000.0);
   let N = 56;
   let dt = (t1 - t0) / f32(N);
   var t = t0 + dt * jitter;
@@ -1737,7 +1819,7 @@ fn marchClouds(ro: vec3f, rd: vec3f, jitter: f32) -> vec4f {
       let sunT = exp(-od * CL_SIGMA * 0.9);
       let multi = exp(-od * CL_SIGMA * 0.2) * 0.35;          // cheap multiple-scattering term
       let powder = 1.0 - exp(-d * 6.0);
-      let hf = (p.y - CL_BOT) / (CL_TOP - CL_BOT);
+      let hf = (p.y - clBot()) / (clTop() - clBot());
       let amb = mix(G.sky2.xyz * 1.2, G.sky4.xyz * 1.5 + mix(vec3f(0.15), vec3f(0.006, 0.008, 0.014), nightK()), hf);
       let Ls = G.sky1.xyz * (sunT * phase + multi) * mix(0.5, 1.0, powder) * mix(1.0, 0.45, nightK()) + amb;
       let ext = exp(-d * CL_SIGMA * dt);
@@ -1757,7 +1839,7 @@ fn marchClouds(ro: vec3f, rd: vec3f, jitter: f32) -> vec4f {
 // Soft shadow of the cloud layer on the ground
 fn skyCloudShadow(p: vec3f) -> f32 {
   let sd = sunDir();
-  let pc = p + sd * ((CL_BOT + 350.0 - p.y) / max(sd.y, 0.03));
+  let pc = p + sd * ((clBot() + 350.0 - p.y) / max(sd.y, 0.03));
   let d = cloudDensity(pc, false) + cloudDensity(pc + sd * 450.0, false);
   return mix(1.0, 0.3, saturate(d * 1.1));
 }
@@ -1809,14 +1891,15 @@ fn padAt(xz: vec2f) -> vec4f {
 @group(0) @binding(12) var matN: texture_2d_array<f32>;   // normal x, y, height
 @group(0) @binding(13) var matSamp: sampler;
 
-// ---- Photoscanned materials. Layers: soil, sand, turf, rock, clay, salt, gravel, asphalt, wood (ramps).
+// ---- Photoscanned materials. Layers: soil, sand, turf, rock, clay, salt, gravel, asphalt, wood (ramps), moss, slab, ripple.
 // The large-scale colour still comes from the masks below; a texture is divided by its own mean, so it
 // brings the grain, stones, cracks and colour variation without shifting the palette.
-const MAT_SIZE = array<f32, 9>(3.4, 2.6, 1.9, 5.0, 2.7, 4.6, 2.3, 2.4, 2.6);        // metres per tile
-const MAT_DEEP = array<f32, 9>(0.045, 0.02, 0.025, 0.09, 0.05, 0.025, 0.05, 0.006, 0.012);   // relief depth (m)
-const MAT_ROUGH = array<f32, 9>(0.82, 0.8, 0.9, 0.7, 0.74, 0.62, 0.68, 0.6, 0.7);
-const MAT_MEAN = array<vec3f, 9>(vec3f(0.322, 0.189, 0.088), vec3f(0.292, 0.162, 0.076), vec3f(0.180, 0.144, 0.079), vec3f(0.233, 0.146, 0.084),
-  vec3f(0.645, 0.411, 0.232), vec3f(0.246, 0.206, 0.152), vec3f(0.306, 0.230, 0.157), vec3f(0.052, 0.046, 0.038), vec3f(0.121, 0.075, 0.045));
+const MAT_SIZE = array<f32, 12>(3.4, 2.6, 1.9, 5.0, 2.7, 4.6, 2.3, 2.4, 2.6, 3.0, 3.6, 7.0);        // metres per tile
+const MAT_DEEP = array<f32, 12>(0.045, 0.02, 0.025, 0.09, 0.05, 0.025, 0.05, 0.006, 0.012, 0.06, 0.06, 0.03);   // relief depth (m)
+const MAT_ROUGH = array<f32, 12>(0.82, 0.8, 0.9, 0.7, 0.74, 0.62, 0.68, 0.6, 0.7, 0.82, 0.74, 0.8);
+const MAT_MEAN = array<vec3f, 12>(vec3f(0.322, 0.189, 0.088), vec3f(0.292, 0.162, 0.076), vec3f(0.180, 0.144, 0.079), vec3f(0.233, 0.146, 0.084),
+  vec3f(0.645, 0.411, 0.232), vec3f(0.246, 0.206, 0.152), vec3f(0.306, 0.230, 0.157), vec3f(0.052, 0.046, 0.038), vec3f(0.121, 0.075, 0.045),
+  vec3f(0.165, 0.158, 0.103), vec3f(0.560, 0.342, 0.191), vec3f(0.283, 0.237, 0.196));
 
 // No visible tiling: every spot blends two copies of the texture, shifted by offsets that change from
 // patch to patch (after Inigo Quilez's texture repetition trick)
@@ -1931,6 +2014,7 @@ struct VO {
   @location(0) world: vec3f,
   // large-scale terms computed per vertex instead of per pixel (they vary over tens of metres):
   @location(1) biomeV: vec4f,      // surface region weights
+  @location(3) biomeW: vec4f,
   @location(2) bigV: vec4f,        // x: cloud shadow from the sky, y: sand mask, z: dark-soil mask, w: rock-mask noise
 };
 
@@ -1988,7 +2072,9 @@ fn warpSpacing(u: f32) -> f32 {
   o.world = w;
   let vd = length(w - G.camPos);
   let o4 = select(select(2, 3, vd < 220.0), 4, vd < 70.0);
-  o.biomeV = biome(xz);
+  let bio = biome(xz);
+  o.biomeV = bio.a;
+  o.biomeW = bio.b;
   o.bigV = vec4f(skyCloudShadow(w),
                  smoothstep(0.48, 0.72, fbm(xz * 0.018 + vec2f(40.0, 2.0), o4)),
                  smoothstep(0.5, 0.75, fbm(xz * 0.05 + vec2f(7.0, 70.0), o4)),
@@ -1996,6 +2082,15 @@ fn warpSpacing(u: f32) -> f32 {
   return o;
 }
 
+// Colours of the badlands' layers
+fn strata(i: i32) -> vec3f {
+  let r = hashI(vec2i(i, 6151));
+  if (r < 0.28) { return vec3f(0.30, 0.125, 0.07); }     // rust
+  if (r < 0.5) { return vec3f(0.42, 0.315, 0.215); }     // cream
+  if (r < 0.7) { return vec3f(0.37, 0.215, 0.105); }     // ochre
+  if (r < 0.86) { return vec3f(0.235, 0.135, 0.1); }     // brown
+  return vec3f(0.33, 0.27, 0.215);                        // pale
+}
 // Scattered pebbles: one random stone per jittered cell
 fn pebbles(xz: vec2f, cellSize: f32) -> f32 {
   let g = xz / cellSize;
@@ -2063,9 +2158,10 @@ fn pebbles(xz: vec2f, cellSize: f32) -> f32 {
   let mSand = in.bigV.y;
   let mDark = in.bigV.z;
   let bm = in.biomeV;
+  let bw = in.biomeW;
   var gcov = vec2f(0.0);
   // (skipped where no grass can grow: the lushness doesn't show there)
-  if (rad > ROAD_HW + 1.0 && mSand < 0.5 && slope < 0.35) { gcov = grassCoverR(xz, slope, o5, mSand, bm, rad); }
+  if (rad > ROAD_HW + 1.0 && mSand < 0.5 && slope < 0.35) { gcov = grassCoverR(xz, slope, o5, mSand, Bio(bm, bw), rad); }
   // same curve as the blade density in grassBuild (full blades from ~0.16 cover), so wherever grass
   // grows the ground under it is grassy soil too: patches sit on their own footprint, also in the desert
   let mGrass = smoothstep(0.0, 0.16, gcov.x);
@@ -2078,7 +2174,7 @@ fn pebbles(xz: vec2f, cellSize: f32) -> f32 {
   if (mRock > 0.0) { albedo = mix(albedo, rock * (0.8 + 0.4 * fbm(xz * 0.4, 3)), mRock); }
 
   // Same masks as weights for the texture layers
-  var w = array<f32, 8>(1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+  var w = array<f32, 12>();
   w[0] = 1.0 - mSand; w[1] = mSand;
   for (var i = 0; i < 2; i++) { w[i] *= (1.0 - mGrass * 0.92) * (1.0 - mRock); }
   w[2] = mGrass * 0.92 * (1.0 - mRock);
@@ -2111,15 +2207,40 @@ fn pebbles(xz: vec2f, cellSize: f32) -> f32 {
     albedo = mix(albedo, mix(vec3f(0.07, 0.075, 0.04), albedo, 0.4), bm.w * 0.6 * (1.0 - mRock));
   }
 
+  if (bw.x > 0.01) {   // savanna: ochre earth between the straw
+    albedo = mix(albedo, vec3f(0.27, 0.178, 0.075) * (0.85 + 0.3 * fbm(xz * 0.25, 2)), bw.x * bk * 0.85);
+  }
+  if (bw.y > 0.01) {   // badlands: coloured layers that follow the shape of the land
+    let v = in.world.y * 0.9 + fbm(xz * 0.03 + vec2f(8.0, 3.0), 4) * 9.0;
+    let f = smoothstep(0.62, 0.95, fract(v));
+    let m = bw.y * (1.0 - mGrass * 0.95);
+    albedo = mix(albedo, mix(strata(i32(floor(v))), strata(i32(floor(v)) + 1), f), m);
+    for (var i = 0; i < 9; i++) { w[i] *= 1.0 - m; }
+    w[10] = m;
+  }
+  if (bw.z > 0.01) {   // dark stone under patches of moss
+    let g = smoothstep(0.38, 0.6, fbm(xz * 0.3 + vec2f(12.0, 4.0), 3));
+    let m = bw.z * (1.0 - mGrass * 0.95);
+    albedo = mix(albedo, mix(vec3f(0.108, 0.102, 0.09), vec3f(0.078, 0.092, 0.036), g), m);
+    for (var i = 0; i < 11; i++) { w[i] *= 1.0 - m; }
+    w[9] = m;
+  }
+  if (bw.w > 0.01) {   // orange dunes, rippled by the wind
+    let m = bw.w * (1.0 - mGrass * 0.95);
+    albedo = mix(albedo, mix(vec3f(0.44, 0.26, 0.124), vec3f(0.47, 0.315, 0.175), smoothstep(0.3, 0.7, fbm(xz * 0.03, 2))), m);
+    for (var i = 0; i < 11; i++) { w[i] *= 1.0 - m; }
+    w[11] = m;
+  }
+
   // Multi-scale brightness variation (breaks any remaining uniformity)
-  if (midDetail > 0.0) { albedo *= mix(1.0, 0.86 + 0.28 * fbm(xz * 0.7 + vec2f(5.0, 5.0), 4), midDetail); }
+  if (midDetail > 0.0) { albedo *= mix(1.0, 0.86 + 0.28 * fbm(xz * 0.7 + vec2f(5.0, 5.0), 4), midDetail * (1.0 - 0.8 * bw.w)); }
 
   // ---- Road: gravel shoulders, worn asphalt with patches, cracks, wheel paths and painted lines
   if (rad < ROAD_HW + 2.6) {
     let shoulder = (1.0 - smoothstep(ROAD_HW + 1.1, ROAD_HW + 2.4, rad + (gnoise(xz * 1.7) - 0.5) * 0.9)) * (1.0 - onRoad);
     let gravel = vec3f(0.15, 0.138, 0.118) * (0.95 + 0.25 * gnoise(xz * 3.1));
     albedo = mix(albedo, gravel, shoulder * 0.85);
-    for (var i = 0; i < 7; i++) { w[i] *= (1.0 - shoulder * 0.85) * (1.0 - onRoad); }
+    for (var i = 0; i < 12; i++) { w[i] *= (1.0 - shoulder * 0.85) * (1.0 - onRoad); }
     w[6] += shoulder * 0.85;
     w[7] = onRoad;
     if (onRoad > 0.0) {
@@ -2212,12 +2333,12 @@ fn pebbles(xz: vec2f, cellSize: f32) -> f32 {
     blasted = saturate(max(max(smoothstep(0.01, 0.12, -h), thrown), smoothstep(0.16, 0.42, slope + (ragged - 0.5) * 0.25)));
   }
   if (blasted > 0.0) {   // craters: loose stones and clods
-    for (var i = 0; i < 8; i++) { w[i] *= 1.0 - blasted; }
+    for (var i = 0; i < 12; i++) { w[i] *= 1.0 - blasted; }
     w[6] += blasted;
   }
   // The two strongest layers, minus the third one's weight so nothing pops where the ranking changes
   var k1 = 0; var k2 = 0; var w1 = -1.0; var w2 = -1.0; var w3 = 0.0;
-  for (var i = 0; i < 8; i++) {
+  for (var i = 0; i < 12; i++) {
     if (w[i] > w1) { w3 = w2; w2 = w1; k2 = k1; w1 = w[i]; k1 = i; }
     else if (w[i] > w2) { w3 = w2; w2 = w[i]; k2 = i; }
     else if (w[i] > w3) { w3 = w[i]; }
@@ -2260,23 +2381,51 @@ fn pebbles(xz: vec2f, cellSize: f32) -> f32 {
     mt = Mat(mix(mt.c, m2.c, f1), mix(mt.h, m2.h, f1), mix(mt.s, m2.s, f1));
     rough = mix(rough, MAT_ROUGH[k2], f1);
   }
-  // Further out the fine grain averages away: the same photo stretched over tens of metres takes over
-  let farK = smoothstep(12.0, 60.0, dist) * (1.0 - onRoad);
+  // The same photo stretched over tens of metres breaks up the repetition. It is blurred, so that it gives soft patches
+  // and swells (sharp, its small cracks would look like crevasses), and it is the same at any distance: nothing seen
+  // from afar goes away on approach. It fades out where another material takes over, so there is no line there
+  let bigK = (1.0 - onRoad) * smoothstep(0.0, 0.25, w1 - w2) * (1.0 - 0.85 * bw.w);     // (sand is smooth)
   var bigRelief = vec2f(0.0);
   var bigCavity = 1.0;
-  if (farK > 0.0) {
+  if (bigK > 0.0) {
     let q = 0.09 / MAT_SIZE[k1];
-    let big = textureSampleGrad(matA, matSamp, xz * q, k1, dxW * q, dyW * q).rgb / MAT_MEAN[k1];
-    mt.c *= mix(vec3f(1.0), big, farK * 0.6);
+    let foot = sqrt(abs(dxW.x * dyW.y - dxW.y * dyW.x)) * q;
+    let lod = log2(max(foot, 1.0 / 20.0) * f32(textureDimensions(matA).x));
+    let big = textureSampleLevel(matA, matSamp, xz * q, k1, lod).rgb / MAT_MEAN[k1];
+    mt.c *= mix(vec3f(1.0), big, bigK * 0.75);
     // ...with its bumps and hollows, so the land keeps catching the light all the way out
-    let bn = textureSampleGrad(matN, matSamp, xz * q, k1, dxW * q, dyW * q).xyz;
+    let bn = textureSampleLevel(matN, matSamp, xz * q, k1, lod).xyz;
     let bxy = bn.xy * 2.0 - 1.0;
-    bigRelief = vec2f(bxy.x, -bxy.y) / sqrt(max(1.0 - dot(bxy, bxy), 0.15)) * farK * 0.75 * (1.0 - smoothstep(250.0, 700.0, dist));
-    bigCavity = mix(1.0, 0.7 + 0.4 * smoothstep(0.1, 0.6, bn.z), farK);
+    bigRelief = vec2f(bxy.x, -bxy.y) * bigK * (1.0 - smoothstep(250.0, 700.0, dist));
+    bigCavity = mix(1.0, 0.7 + 0.4 * smoothstep(0.1, 0.6, bn.z), bigK);
+  }
+  // Sand: even in colour, combed into ripples by the wind, and grainy up close
+  let sandy = saturate(max(w[11], w[1])) * (1.0 - onRoad);
+  var sandRelief = vec2f(0.0);
+  if (sandy > 0.02) {
+    mt = Mat(mix(mt.c, vec3f(1.0), 0.75 * sandy), mix(mt.h, 0.6, 0.8 * sandy), mt.s * (1.0 - 0.6 * sandy));
+    let wind = vec2f(0.8, 0.6);
+    // ripples a hand wide, wandering and forking, in patches; and broader ones under them
+    let along = dot(xz, wind) + (gnoise(xz * 0.22 + vec2f(2.0, 6.0)) - 0.5) * 1.1 + (gnoise(xz * 1.1 + vec2f(8.0, 1.0)) - 0.5) * 0.16;
+    let px = max(length(dxW), length(dyW));
+    let ph = along * 23.0;
+    let fine = sandy * (0.25 + 0.75 * smoothstep(0.3, 0.6, gnoise(xz * 0.11 + vec2f(5.0, 3.0)))) * (1.0 - smoothstep(0.05, 0.13, px));
+    let ph2 = (dot(xz, vec2f(0.88, 0.475)) + (gnoise(xz * 0.05 + vec2f(1.0, 9.0)) - 0.5) * 4.0) * 3.1;
+    let broad = sandy * smoothstep(0.35, 0.65, gnoise(xz * 0.06 + vec2f(7.0, 4.0))) * (1.0 - smoothstep(0.3, 0.8, px));
+    sandRelief = -wind * (cos(ph + 0.55 * sin(ph)) * 0.19 * fine + cos(ph2 + 0.5 * sin(ph2)) * 0.045 * broad);
+    // coarser, darker grains gather in the hollows
+    albedo *= 1.0 - 0.13 * fine * smoothstep(0.1, -0.9, sin(ph));
+    // the grains themselves, at the finest size the screen can show; a few of them glitter in the sun
+    let lv = log2(max(fp * 1.2, 0.003));
+    let g0 = hashI(vec2i(floor(xz * exp2(-floor(lv)))));
+    let g1 = hashI(vec2i(floor(xz * exp2(-floor(lv) - 1.0))) + vec2i(31, 57));
+    let grain = mix(g1, g0, fract(lv)) - 0.5;
+    let near = sandy * (1.0 - smoothstep(14.0, 70.0, dist));
+    albedo *= 1.0 + 0.3 * grain * near + 2.2 * step(0.9965, g0) * near * (1.0 - smoothstep(5.0, 16.0, dist));
   }
   let photo = mix(vec3f(1.0), min(mt.c, vec3f(3.5)), 1.0 - 0.35 * mGrass);
   albedo *= photo;
-  var relief = mt.s + bigRelief;
+  var relief = mt.s + bigRelief + sandRelief;
   // Stones and clods shade the ground right behind them when the sun is low
   var microSun = 1.0;
   let shK = 1.0 - smoothstep(35.0, 80.0, dist / SEE_FAR);
@@ -2289,7 +2438,7 @@ fn pebbles(xz: vec2f, cellSize: f32) -> f32 {
       let r = (f32(i) + 0.4 + 0.6 * jit) * 0.075;       // uneven starts, so the shadow edge doesn't band
       occ = max(occ, matHeight(k1, mxz + run * r, dxW, dyW, tile) - mt.h - r);
     }
-    microSun = 1.0 - saturate(occ * 5.0) * 0.75 * shK * smoothstep(0.4, 0.8, w1);
+    microSun = 1.0 - saturate(occ * 5.0) * 0.75 * shK * smoothstep(0.4, 0.8, w1) * (1.0 - 0.8 * sandy);
   }
   let cavity = mix(1.0, 0.62 + 0.38 * smoothstep(0.1, 0.55, mt.h), 1.0 - smoothstep(60.0, 160.0, dist)) * bigCavity;
 
@@ -2331,7 +2480,7 @@ fn pebbles(xz: vec2f, cellSize: f32) -> f32 {
     let across = vec2f(along.y, -along.x);
     let woodRelief = across * wnx.x - along * wnx.y;
     var rc = vec3f(0.2, 0.135, 0.085) * (0.85 + 0.3 * hashI(vec2i(i32(floor(uv.y)), 9))) * grain * (0.35 + 0.65 * smoothstep(0.12, 0.42, wn.z));
-    rc = mix(rc, soil * 1.1, 0.35 * smoothstep(0.55, 0.85, fbm(xz * 0.8 + vec2f(6.0, 2.0), 3)));   // dust and dried mud
+    rc = mix(rc, mix(soil * 1.1, albedo, bw.w), (0.35 + 0.3 * bw.w) * smoothstep(0.55, 0.85, fbm(xz * 0.8 + vec2f(6.0, 2.0), 3)));   // dust and dried mud
     // the boards sit in a packed-earth berm: near the ground they're buried in soil (ragged line),
     // and the soil is the local ground darkened and compacted, so the ramp grows out of the terrain
     let berm = albedo * vec3f(0.82, 0.78, 0.74) * (0.85 + 0.3 * gnoise(xz * 2.3));
@@ -2511,7 +2660,7 @@ fn pebbles(xz: vec2f, cellSize: f32) -> f32 {
     var refl = mix(G.sky3.xyz * 0.8, G.sky4.xyz * 0.95, pow(saturate(R.y), 0.5));
     // reflected clouds: where the reflected ray meets the cloud layer
     if (R.y > 0.04) {
-      let cp = p.xz + R.xz * ((CL_BOT - p.y) / R.y);
+      let cp = p.xz + R.xz * ((clBot() - p.y) / R.y);
       let cov = cloudCoverage(cp);
       refl = mix(refl, mix(vec3f(0.55, 0.56, 0.6), vec3f(1.05, 1.03, 1.0), saturate(R.y * 2.0)) * (0.5 + 0.5 * sunVis), smoothstep(0.05, 0.5, cov) * 0.85);
     }
@@ -2645,7 +2794,9 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   let ndc = clip.xy / clip.w;
   if (abs(ndc.x) > 1.15 || abs(ndc.y) > 1.2) { return; }
   let N = terrainNormal(xz, 0.35);
-  var gc = grassCover(xz, 1.0 - N.y, 4);
+  let bio = biome(xz);
+  var gc = grassCoverB(xz, 1.0 - N.y, 4, sandAt(xz), bio);
+  gc.y = min(1.0, gc.y + 0.5 * bio.a.w * smoothstep(0.02, 0.2, gc.x));
   // Puddles: open water in the middle, reeds standing in the shallows and a lush ring on the bank
   let wd = waterLevelAt(xz) - y;
   if (wd > 0.12) { return; }
@@ -2687,6 +2838,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   var hgt = (0.18 + 0.34 * r5 * r5) * mix(0.6, 1.2, gc.y) * (0.5 + 0.5 * smoothstep(0.0, 0.5, gc.x)) * (0.7 + 0.6 * clump)
           * mix(0.75, 1.45, tallN) * stalk * mix(0.65, 1.3, tuft.z);
   let width = 0.042 / sqrt(keep) * (0.8 + 0.4 * r1);
+  hgt *= (1.0 + 1.2 * bio.b.x) * (1.0 - 0.35 * bio.b.z);          // tall in the savanna, short among the stones
   hgt = mix(hgt, max(hgt, 0.45 + 0.5 * r5) + max(wd, 0.0), reed);   // reeds poke well above the water
   hgt *= 1.0 - smoothstep(R - 14.0, R - 1.0, dc);   // grow in smoothly at the edge instead of popping
   // A few flowers, in loose patches of one kind: red poppies, white daisies, yellow or violet ones
@@ -2726,7 +2878,8 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   }
   let idx = atomicAdd(&args[1], 1u);
   if (idx >= GRASS_MAX) { return; }
-  blades[idx] = Blade(vec4f(p, hgt), vec4f(fract(tuft.z * 3.7 + (r2 - 0.5) * 0.75 + 1.0) * 6.2831853, gc.y, cloudShadow(p) * skyCloudShadow(p), width), vec4f(burn, flat, r1, tuft.z), vec4f(laidB.xy, flower, laidB.z));
+  blades[idx] = Blade(vec4f(p, hgt), vec4f(fract(tuft.z * 3.7 + (r2 - 0.5) * 0.75 + 1.0) * 6.2831853, gc.y - bio.b.x * (1.0 - bank),   // (below 0: golden savanna)
+     cloudShadow(p) * skyCloudShadow(p), width), vec4f(burn, flat, r1, tuft.z), vec4f(laidB.xy, flower, laidB.z));
   if (flower > 0.0 && dc < 64.0) {
     let f = atomicAdd(&args[9], 1u);
     if (f < FLOWER_MAX) { flowers[f] = idx; }
@@ -2897,6 +3050,7 @@ fn bladeVert(vi: u32, ii: u32) -> VO {
   base = mix(base, straw, saturate(dry * 1.15 - 0.3 + 0.35 * (rnd - 0.5) + t * t * 0.45 * (0.3 + dry)));
   base = mix(base, straw * 0.85, select(0.0, 1.0, fract(rnd * 9.7) > 0.9));      // dead ones
   base = mix(base, vec3f(0.2, 0.145, 0.08), seed);
+  base = mix(base, vec3f(0.4, 0.27, 0.095) * (0.7 + 0.6 * rnd2), 0.8 * saturate(-bl.b.y));                        // savanna gold
   base *= 0.75 + 0.5 * fract(rnd * 5.3);
   base = mix(base * vec3f(0.85, 0.72, 0.6), base, smoothstep(0.0, 0.35, t));      // browner at the foot
   base = mix(base, vec3f(0.025, 0.02, 0.015), bl.c.x);
@@ -3272,17 +3426,14 @@ struct VO { @builtin(position) pos: vec4f, @location(0) @interpolate(flat) i: u3
   let kind = floor(s.ta.w / 100.0);
   o.tint = vec3f(0.62, 0.61, 0.6);                    // rubber smoke
   if (kind > 1.5) {                                    // dust: the colour of the ground, as in the blast waves
-    let bm = biome(s.a.xz);
-    var c2 = mix(vec3f(0.36, 0.235, 0.15), vec3f(0.44, 0.345, 0.24), sandAt(s.a.xz));
-    c2 = mix(c2, vec3f(0.42, 0.2, 0.115), saturate(bm.x));
-    c2 = mix(c2, vec3f(0.56, 0.52, 0.45), saturate(bm.y));
-    c2 = mix(c2, vec3f(0.13, 0.12, 0.115), saturate(bm.z));
+    let c2 = dustTint(s.a.xz);
     o.tint = mix(c2, vec3f(0.6, 0.54, 0.47), 0.3);       // paler than the ground, or it wouldn't show against it
+    if (kind > 4.5) { o.tint = vec3f(0.1, 0.088, 0.08); } else if (kind > 3.5) { o.tint = vec3f(0.33, 0.31, 0.29); } else if (kind > 2.5) { o.tint *= 0.5; }   // jets of a blast: earth, pale or dark smoke
   }
   return o;
 }
 
-fn kindOf(s: Seg) -> f32 { return floor(s.ta.w / 100.0); }     // 0 missile, 1 tire smoke, 2 dust
+fn kindOf(s: Seg) -> f32 { return floor(s.ta.w / 100.0); }     // 0 missile, 1 tire smoke, 2 dust, 3-5 jets of a blast
 struct Smoke { d: f32, r: f32, R: f32, age: f32, n: f32 };
 fn smokeAt(s: Seg, p: vec3f, L: f32, fine: bool) -> Smoke {
   // position along the segment (0..1), the same on both sides of a cut
@@ -3301,7 +3452,7 @@ fn smokeAt(s: Seg, p: vec3f, L: f32, fine: bool) -> Smoke {
   if (fine) { n = n * 0.78 + textureSampleLevel(noise3, rsamp, q * 5.9 + vec3f(0.71, 0.43, 0.29), 0.0).r * 0.22; }
   n = saturate((n - 0.5) * 2.0 + 0.5);
   // the noise pushes the surface in and out: solid lobes with a crisp edge, frayed only once the smoke is old
-  let old = max(smoothstep(1.3, 3.0, age), min(kind, 1.0));      // tire smoke is wispy from the start
+  let old = max(smoothstep(1.3, 3.0, age), select(min(kind, 1.0), 0.0, kind > 2.5));      // tire smoke is wispy from the start
   let surf = mix(0.62, 0.36, smoothstep(0.0, 0.35, age)) + 0.62 * n - r;
   let shape = saturate(surf * mix(7.0, 2.2, old) - old * 0.25);
   return Smoke(shape * mix(s.oa.w, s.ob.w, t), r, R, age, n);
@@ -3339,7 +3490,7 @@ fn hg(c: f32, g: f32) -> f32 { return (1.0 - g * g) / pow(1.0 + g * g - 2.0 * g 
   if (t1 <= t0) { discard; }
 
   let kind = kindOf(s);
-  let near = t0 < 45.0 && kind < 0.5;                   // tire smoke is soft: coarser steps will do
+  let near = t0 < 45.0 && (kind < 0.5 || kind > 2.5);                   // tire smoke is soft: coarser steps will do
   let n = clamp(i32(ceil((t1 - t0) / (max(s.a.w, s.b.w) * 0.13))), 2, select(8, 16, near));
   let h = (t1 - t0) / f32(n);
   let jitter = fract(sin(dot(in.pos.xy + fract(G.time * 7.31) * 97.0, vec2f(12.9898, 78.233))) * 43758.5453);
@@ -3361,7 +3512,7 @@ fn hg(c: f32, g: f32) -> f32 { return (1.0 - g * g) / pow(1.0 + g * g - 2.0 * g 
     let ao = mix(0.3, 1.0, smoothstep(0.25, 1.0, m.r)) * mix(0.55, 1.1, m.n);
     let soot = mix(vec3f(0.1, 0.099, 0.1), vec3f(0.25, 0.246, 0.243), m.n);
     if (kind > 0.5) {
-      let e2 = in.tint * (G.sky1.xyz * (0.3 * lit + 0.1) + G.sky2.xyz * mix(ao, 1.0, 0.5) * 0.9 + blast);
+      let e2 = in.tint * (G.sky1.xyz * (0.3 * lit + 0.1) + G.sky2.xyz * mix(ao, 1.0, 0.5) * 0.9 + blast + select(0.0, 1.0, kind > 2.5) * vec3f(4.2, 1.35, 0.25) * exp(-m.age * 7.0) * (1.15 - m.n));
       let k2 = exp(-m.d * h);
       col += trans * e2 * (1.0 - k2);
       trans *= k2;
@@ -3827,6 +3978,171 @@ struct VO {
   return o;
 }
 
+// ---- Car livery, drawn from the position on the body (model space: x across, y up, z towards the back)
+// coverage of a line of half-width w at distance d, for a pixel aa wide: thinner than a pixel, it fades instead of flickering
+fn cLine(d: f32, w: f32, aa: f32) -> f32 { let k = max(w, aa * 0.6); return (1.0 - smoothstep(k - aa * 0.5, k + aa * 0.5, abs(d))) * min(1.0, w / k); }
+fn cSeg(p: vec2f, a: vec2f, b: vec2f) -> f32 { let q = b - a; return length(p - a - q * saturate(dot(p - a, q) / dot(q, q))); }
+fn cBox(p: vec2f, a: vec2f, b: vec2f, r: f32) -> f32 { let q = abs(p - (a + b) * 0.5) - (b - a) * 0.5 + r; return length(max(q, vec2f(0.0))) + min(max(q.x, q.y), 0.0) - r; }
+fn cFill(d: f32, aa: f32) -> f32 { return 1.0 - smoothstep(-aa * 0.5, aa * 0.5, d); }
+struct Livery { c: vec3f, gloss: f32, coat: f32, glass: f32 };
+// Broken windows. Position on the body -> how far inside the pane's frame (model units)
+fn sideOf(q: vec2f, a: vec2f, b: vec2f) -> f32 { let e = normalize(b - a); return dot(q - a, vec2f(-e.y, e.x)); }
+fn paneInside(q: vec2f, pane: i32) -> f32 {
+  if (pane == 0) { return min(min(q.y - 0.685, 1.015 - q.y), (0.433 - (q.y - 0.685) * 0.2 - abs(q.x)) * 0.98); }      // windscreen
+  if (pane == 1) { return min(min(q.y - 0.85, 1.007 - q.y), (0.398 - (q.y - 0.85) * 0.2 - abs(q.x)) * 0.98); }        // back
+  if (pane == 2) { return min(min(q.y - 0.6, 1.015 - q.y), min(0.199 - q.x, -sideOf(q, vec2f(-0.45, 0.6), vec2f(-0.201, 1.015)))); }   // front doors
+  if (pane == 3) { return -cBox(q, vec2f(0.27, 0.605), vec2f(0.69, 1.005), 0.025); }
+  return -cBox(q, vec2f(0.76, 0.605), vec2f(1.24 + (1.0 - q.y) * 0.2, 1.005), 0.025);
+}
+// What shows through the hole: the inside of the car, a box with two rows of seats, daylight coming in by the windows opposite
+fn cabin(p: vec3f, d: vec3f, amb: vec3f, day: vec3f) -> vec3f {
+  let lo = vec3f(-0.5, 0.3, -0.52); let hi = vec3f(0.5, 1.04, 1.36);
+  let dd = select(d, vec3f(1e-4), abs(d) < vec3f(1e-4));
+  let tb = max((lo - p) / dd, (hi - p) / dd);
+  let t = min(tb.x, min(tb.y, tb.z));
+  let q = p + d * t;
+  var c = vec3f(0.028, 0.025, 0.023) * mix(0.35, 1.0, smoothstep(0.3, 1.0, q.y));
+  if (tb.x <= t) {
+    let w = max(paneInside(q.zy, 2), max(paneInside(q.zy, 3), paneInside(q.zy, 4)));
+    c = mix(c * amb, day * 0.42, smoothstep(0.0, 0.012, w));
+  } else if (tb.z <= t && q.y > 0.68) {
+    c = mix(c * amb, day * 0.42, smoothstep(0.44, 0.41, abs(q.x)));
+  } else { c *= amb; }
+  // seats: backrests with their headrests, seen as upright slabs
+  for (var k = 0; k < 2; k++) {
+    let z = select(0.98, 0.28, k == 0);
+    for (var e = 0; e < 3; e++) {
+      let ze = z + f32(e) * 0.045;
+      let ts = (ze - p.z) / dd.z;
+      if (ts <= 0.0 || ts >= t) { continue; }
+      let h = p + d * ts;
+      let sx = vec2f(abs(h.x) - 0.23, h.y);
+      if (min(cBox(sx, vec2f(-0.16, 0.2), vec2f(0.16, 0.76), 0.05), cBox(sx, vec2f(-0.075, 0.79), vec2f(0.075, 0.91), 0.035)) < 0.0) {
+        return vec3f(0.05, 0.042, 0.036) * amb * mix(0.3, 1.0, smoothstep(0.4, 0.9, h.y));
+      }
+    }
+  }
+  return c;
+}
+struct Broken { c: vec3f, gloss: f32, hole: f32 };      // hole: how much of the cabin shows
+fn brokenPane(uv: vec2f, pane: i32, sd: f32, aa: f32) -> Broken {
+  if (pane == 0) {
+    // laminated windscreen: it holds together, starred around the impact, with a small hole punched through
+    let hit = vec2f((mhash(vec3f(sd, 1.0, 2.0)) - 0.5) * 0.42, 0.81 + mhash(vec3f(sd, 4.0, 2.0)) * 0.1);
+    let q = (uv - hit) * vec2f(1.0, 1.2);
+    let r = length(q);
+    let N = 19.0;
+    let a = (atan2(q.y, q.x) / 6.2831853 + 0.5) * N + (mnoise(vec3f(q * 9.0, sd)) - 0.5) * 0.9;
+    let sec = floor(a);
+    let far = 0.12 + 0.6 * mhash(vec3f(sec, sd, 3.0));                        // some rays run to the frame, others stop
+    let ray = min(fract(a) , 1.0 - fract(a)) * r * 6.2831853 / N;
+    let ring = pow(max(r, 1e-4), 0.62) * 13.0 + (mhash(vec3f(sec, sd, 5.0)) - 0.5) * 0.9;     // arcs from ray to ray, tighter near the hit
+    let arc = min(fract(ring), 1.0 - fract(ring)) * pow(max(r, 1e-4), 0.38) / 8.0;
+    let ringOn = step(mhash(vec3f(sec, floor(ring + 0.5), sd)), 1.1 - r * 2.6);
+    let wide = 0.0011 + 0.002 * exp(-r * 9.0);
+    var line = max(cLine(ray, wide, aa) * (1.0 - smoothstep(far * 0.8, far, r)), cLine(arc, wide, aa) * ringOn);
+    let facet = mhash(vec3f(sec, floor(ring), sd + 1.0));                      // each splinter tilts its own way
+    let frost = exp(-r * 11.0) * (0.55 + 0.6 * mnoise(vec3f(uv * 130.0, sd)));
+    let white = saturate(line * 0.85 + frost);
+    let edge = 0.035 + 0.022 * mhash(vec3f(sec, sd, 8.0));
+    return Broken(mix(vec3f(0.02, 0.024, 0.026) * (0.6 + 1.6 * facet), vec3f(0.5, 0.54, 0.55), white), mix(0.5 + 2.4 * facet, 0.4, white), 1.0 - smoothstep(edge - aa, edge + aa, r));
+  }
+  // tempered glass: it falls out in one go, and jagged pieces stay stuck in the frame
+  let g = uv * 15.0 + vec2f(sd, sd * 0.37);
+  let ci = floor(g);
+  var d1 = 9.0; var d2 = 9.0; var o1 = vec2f(0.0); var k1 = false; var gone = 9.0; var id = 0.0;
+  var site: array<vec2f, 25>; var kept: array<bool, 25>;
+  for (var j = -2; j <= 2; j++) {
+    for (var i = -2; i <= 2; i++) {
+      let cc = ci + vec2f(f32(i), f32(j));
+      let o = cc + 0.1 + 0.8 * vec2f(mhash(vec3f(cc, sd)), mhash(vec3f(cc.yx, sd + 3.1)));
+      let su = (o - vec2f(sd, sd * 0.37)) / 15.0;
+      let h = mhash(vec3f(cc, sd + 7.0));
+      let low = smoothstep(0.72, 0.6, su.y) * 0.03;                               // more is left standing in the sill
+      let n = (j + 2) * 5 + i + 2;
+      site[n] = o;
+      kept[n] = paneInside(su, pane) < 0.012 + low + 0.085 * h * h * h + 0.05 * smoothstep(0.55, 0.8, mnoise(vec3f(su * 5.0, sd)));
+      let d = length(g - o);
+      if (d < d1) { d2 = d1; d1 = d; o1 = o; k1 = kept[n]; id = h; } else if (d < d2) { d2 = d; }
+    }
+  }
+  if (!k1) { return Broken(vec3f(0.0), 0.0, 1.0); }
+  for (var n = 0; n < 25; n++) {                                                     // distance to the broken edge
+    if (kept[n]) { continue; }
+    let e = site[n] - o1;
+    gone = min(gone, dot((o1 + site[n]) * 0.5 - g, e / max(length(e), 1e-4)));
+  }
+  gone /= 15.0;
+  // crazed into small cubes, each catching the light differently
+  let f = uv * 75.0; let fi = floor(f);
+  var e1 = 9.0; var e2 = 9.0; var tone = 0.0;
+  for (var j = -1; j <= 1; j++) {
+    for (var i = -1; i <= 1; i++) {
+      let cc = fi + vec2f(f32(i), f32(j));
+      let d = length(f - cc - vec2f(mhash(vec3f(cc, sd + 11.0)), mhash(vec3f(cc.yx, sd + 13.0))));
+      if (d < e1) { e2 = e1; e1 = d; tone = mhash(vec3f(cc, sd + 17.0)); } else if (d < e2) { e2 = d; }
+    }
+  }
+  let crack = cLine((e2 - e1) / 150.0, 0.0009, aa);
+  let rim = 1.0 - smoothstep(0.003, 0.003 + max(aa, 0.003), gone);                  // the cut edge: thick, pale green
+  var c = mix(vec3f(0.1, 0.125, 0.122) * (0.5 + 1.1 * tone), vec3f(0.42, 0.47, 0.47), crack * 0.75);
+  c = mix(c, vec3f(0.5, 0.62, 0.58), rim * 0.8);
+  return Broken(c, 0.5 + 2.2 * tone * tone, max(1.0 - smoothstep(0.0, aa, gone), 0.42 * (1.0 - rim) * (1.0 - crack) * step(0.35, tone)));
+}
+fn livery(base: vec3f, p: vec3f, n: vec3f, aa: f32) -> Livery {
+  var c = base;
+  var coat = 1.0;
+  var gloss = 1.1;
+  let ax = abs(p.x);
+  let dark = vec3f(0.006, 0.006, 0.007);
+  var gap = 0.0;         // panel gaps
+  var glass = 0.0;       // tinted rear side windows
+  var trim = 0.0;        // black plastic: handles
+  if (abs(n.x) > 0.7) {
+    if (ax < 0.56) {
+      let q = p.zy;
+      // two doors: pillars, sills and tops; the wheel arches close them
+      var d = cSeg(q, vec2f(-0.47, 0.44), vec2f(-0.47, 0.6));
+      d = min(d, cSeg(q, vec2f(-0.47, 0.6), vec2f(-0.215, 1.045)));
+      d = min(d, cSeg(q, vec2f(-0.215, 1.045), vec2f(0.72, 1.045)));
+      d = min(d, cSeg(q, vec2f(0.235, 0.335), vec2f(0.235, 1.045)));
+      d = min(d, cSeg(q, vec2f(0.72, 0.46), vec2f(0.72, 1.045)));
+      d = min(d, cSeg(q, vec2f(-0.32, 0.335), vec2f(0.5, 0.335)));
+      if (p.x > 0.0) { d = min(d, abs(cBox(q, vec2f(1.2, 0.5), vec2f(1.3, 0.585), 0.02))); }     // fuel flap
+      gap = cLine(d, 0.0045, aa);
+      glass = max(cFill(cBox(q, vec2f(0.27, 0.605), vec2f(0.69, 1.005), 0.025), aa), cFill(cBox(q, vec2f(0.76, 0.605), vec2f(1.24 + (1.0 - q.y) * 0.2, 1.005), 0.025), aa));
+      trim = max(cFill(cBox(q, vec2f(0.12, 0.535), vec2f(0.205, 0.558), 0.01), aa), cFill(cBox(q, vec2f(0.605, 0.535), vec2f(0.69, 0.558), 0.01), aa));
+    }
+  } else {
+    // a pair of stripes from the nose to the tailgate
+    let st = cFill(abs(ax - 0.125) - 0.065, aa) * select(1.0, cFill(0.53 - p.y, aa), n.z > 0.5);     // (they stop above the number plate)
+    c = mix(c, vec3f(0.5, 0.49, 0.46), st);
+    if (n.y > 0.7) {
+      if (p.z < -0.5) { gap = max(cLine(ax - 0.47, 0.0045, aa), cLine(p.z + 1.0, 0.0045, aa) * step(ax, 0.47)); }        // bonnet
+      else { trim = cFill(cBox(vec2f(ax, p.z), vec2f(0.39, -0.12), vec2f(0.408, 1.26), 0.008), aa); }                    // roof rails
+    } else if (n.z > 0.5) {
+      let q = vec2f(ax, p.y);
+      gap = max(cLine(cSeg(q, vec2f(0.33, 0.35), vec2f(0.33, 0.62)), 0.0045, aa), cLine(cSeg(q, vec2f(0.0, 0.35), vec2f(0.33, 0.35)), 0.0045, aa));
+      gap = max(gap, cLine(cSeg(q, vec2f(0.33, 0.62), vec2f(0.43, 0.7)), 0.0045, aa));
+      // number plate
+      let pl = cFill(cBox(vec2f(p.x, p.y), vec2f(-0.15, 0.4), vec2f(0.15, 0.475), 0.01), aa);
+      let g = vec2f((p.x + 0.125) / 0.0357, (p.y - 0.415) / 0.045);
+      let cell = floor(vec2f(g.x, g.y * 5.0));
+      let on = step(0.0, g.x) * step(g.x, 7.0) * step(0.0, g.y) * step(g.y, 1.0) * step(0.2, fract(g.x))
+             * step(0.35, mhash(vec3f(floor(g.x * 3.0), cell.y, 5.0))) * step(aa, 0.012);
+      c = mix(c, mix(vec3f(0.5, 0.5, 0.47), vec3f(0.02), on * 0.9), pl);
+      coat = 1.0 - pl * 0.7;
+    }
+  }
+  c = mix(c, vec3f(0.02, 0.021, 0.024), glass);
+  gloss = mix(gloss, 1.8, glass);
+  let mat = max(gap, trim);
+  c = mix(c, mix(vec3f(0.022), dark, gap), mat);
+  gloss = mix(gloss, 0.3, mat);
+  coat *= 1.0 - mat;
+  return Livery(c, gloss, coat, glass);
+}
+
 // Soft additive glow tube (turbo light trails): bright core, edges fade out so it reads as a blur
 @fragment fn fsGlow(in: VO) -> @location(0) vec4f {
   let I = inst[in.id];
@@ -3846,6 +4162,8 @@ struct VO {
   var albedo = I.color.rgb * in.vcol;
   var gloss = I.color.w;
   let angAA = fwidth(atan2(in.lp.z, in.lp.y));   // derivatives must be taken in uniform control flow
+  let bodyAA = max(length(dpdx(in.lp)), length(dpdy(in.lp)));
+  var coat = 0.0;       // varnish over the paint
   if (I.emissive.w > 1.5 && I.emissive.w < 2.5) {
     // Tire: directional chevron tread blocks with circumferential grooves on the running surface,
     // sidewall with shoulder ring and raised lettering; a little road dust everywhere
@@ -3870,7 +4188,7 @@ struct VO {
       albedo = albedo * (1.0 + 0.9 * ring + 1.6 * letters);
     }
     albedo = mix(albedo, vec3f(0.085, 0.072, 0.058), 0.28 * smoothstep(0.18, 0.3, r));          // road dust
-  } else if (I.emissive.w > 2.5) {
+  } else if (I.emissive.w > 2.5 && I.emissive.w < 3.5) {
     // Alloy rim (flat disc in the model): 6 spokes, deep dark gaps (brake behind), polished lip,
     // center cap with lug nuts; brake dust darkens it a little
     let ang = atan2(in.lp.z, in.lp.y);
@@ -3890,6 +4208,8 @@ struct VO {
     gloss = mix(0.05, 1.0, max(spoke, lip) * (1.0 - cap * 0.5));
   }
   var glassEmitOff = false;
+  var pglass = 0.0;     // tinted glass drawn on the paint
+  var hole = 0.0;       // broken window: the cabin shows through
   if (I.emissive.w > 1.15 && I.emissive.w < 1.4) {
     // Car window. Panes by mesh-space facing: 1 front (-z), 2 rear (+z), 4 side -x, 8 side +x.
     // A broken pane: most of the glass is gone (dark cabin behind), a ring of crazed tempered-glass
@@ -3901,34 +4221,46 @@ struct VO {
     var uv = vec2f(0.0);
     if (abs(ln.z) >= abs(ln.x)) { bit = select(2u, 1u, ln.z < 0.0); uv = in.lp.xy; }
     else { bit = select(8u, 4u, ln.x < 0.0); uv = in.lp.zy; }
-    if ((mask & bit) != 0u) {
-      let sd = f32(bit) * 3.7 + I.emissive.y;
-      // shatter cells (Voronoi): each either fell out or still hangs in place
-      let g = uv * 7.0 + vec2f(sd, sd * 0.37);
-      let ci = floor(g);
-      var d1 = 9.0; var d2 = 9.0; var cid = vec2f(0.0);
-      for (var j = -1; j <= 1; j++) {
-        for (var i = -1; i <= 1; i++) {
-          let cc = ci + vec2f(f32(i), f32(j));
-          let o = vec2f(mhash(vec3f(cc, sd)), mhash(vec3f(cc.yx, sd + 3.1)));
-          let d = length(g - cc - o);
-          if (d < d1) { d2 = d1; d1 = d; cid = cc; } else if (d < d2) { d2 = d; }
-        }
-      }
-      let crack = 1.0 - smoothstep(0.0, 0.06, d2 - d1);
-      // cells near the pane's frame are likelier to stay (estimated from the mesh-space position)
-      let keep = mhash(vec3f(cid, sd + 7.0)) < 0.28;
-      if (!keep) {
-        albedo = vec3f(0.006, 0.006, 0.007);         // hole: the dark cabin
-        gloss = 0.0;
-      } else {
-        let craze = mnoise(vec3f(uv * 60.0, sd)) ;
-        albedo = mix(vec3f(0.07, 0.08, 0.085), vec3f(0.32, 0.34, 0.35), saturate(craze * 0.6 + crack));
-        gloss = 0.6;
-      }
+    if ((mask & bit) != 0u && ln.y < 0.9) {                 // (not the sunroof)
+      let bp = brokenPane(uv, select(select(2, 1, bit == 2u), 0, bit == 1u), f32(bit) * 3.7 + I.emissive.y, bodyAA);
+      albedo = bp.c; gloss = bp.gloss; hole = bp.hole;
     }
   }
+  let painted = abs(I.color.w - 1.1) < 0.01;
+  if (I.emissive.w > 3.5 && painted) {
+    // roof hatch doors (4: right, 5: left): the stripes run over them
+    let sd = select(1.0, -1.0, I.emissive.w > 4.5);
+    let lv = livery(albedo, vec3f(sd * 0.155 + in.lp.x * 0.31, 1.1, -0.3), vec3f(0.0, 1.0, 0.0), bodyAA * 0.4);
+    albedo = lv.c; gloss = lv.gloss; coat = lv.coat;
+  }
   if (abs(I.emissive.w - 1.0) < 0.5 && !glassEmitOff) {
+    if (painted) {
+      let lv = livery(albedo, in.lp, in.ln, bodyAA);
+      albedo = lv.c; gloss = lv.gloss; coat = lv.coat;
+      // the rear side windows are part of the paint: they break with the door's (x = broken panes, not a glow)
+      glassEmitOff = true; pglass = lv.glass;
+      let bit = select(8u, 4u, in.ln.x < 0.0);
+      if (lv.glass > 0.01 && (u32(I.emissive.x + 0.5) & bit) != 0u) {
+        let bp = brokenPane(in.lp.zy, select(4, 3, in.lp.z < 0.72), f32(bit) * 3.7 + I.emissive.y, bodyAA);
+        albedo = mix(albedo, bp.c, lv.glass); gloss = mix(gloss, bp.gloss, lv.glass); coat *= 1.0 - lv.glass; hole = bp.hole * lv.glass;
+      }
+    } else if (abs(I.color.w - 0.35) < 0.01) {
+      // moulded plastic: a fine grain, and slats in the grille
+      albedo *= 0.8 + 0.4 * mix(mnoise(in.lp * 170.0), 0.5, saturate(bodyAA * 170.0 - 0.3));
+      if (in.ln.z < -0.5 && abs(in.lp.x) < 0.2 && in.lp.y > 0.31 && in.lp.y < 0.46) {
+        albedo *= mix(mix(0.2, 1.7, smoothstep(0.35, 0.65, abs(fract((in.lp.y - 0.31) / 0.03) - 0.5) * 2.0)), 0.95, smoothstep(0.008, 0.02, bodyAA));
+      }
+    }
+    // road dust: thrown up from the wheels, thick on the sills, gone by the windows
+    if (I.color.w < 1.15 && I.color.w > 0.3) {
+      let q = in.lp;
+      let wheel = min(length(q.zy - vec2f(-0.4, 0.3)), length(q.zy - vec2f(1.15, 0.3)));
+      let film = smoothstep(0.62, 0.25, q.y + (mnoise(q * 7.0) - 0.5) * 0.22) * 0.42 + (1.0 - smoothstep(0.05, 0.38, wheel)) * 0.22 * smoothstep(0.7, 0.4, q.y);
+      let dust = saturate(film * (0.65 + 0.7 * mnoise(q * vec3f(26.0, 19.0, 26.0))));
+      albedo = mix(albedo, vec3f(0.16, 0.115, 0.072), dust);
+      gloss *= 1.0 - dust * 0.8;
+      coat *= 1.0 - dust;
+    }
     // Crash damage on the paint: around every dent the paint is scratched to bare metal, chipped
     // down to grey primer and smudged with dirt and soot; the whole body gets grimier as health drops.
     let p = in.lp;
@@ -3943,7 +4275,8 @@ struct VO {
       let w = (1.0 - smoothstep(0.2, 1.0, d)) * saturate(length(k) * 3.0 + 0.2);
       if (w > dmg) { dmg = w; sdir = normalize(cross(k + vec3f(1e-4, 0.0, 0.0), vec3f(0.0, 1.0, 0.0)) + vec3f(0.0, 0.25, 0.0)); }
     }
-    let gdm = D.count.y;
+    dmg *= 1.0 - pglass;
+    let gdm = D.count.y * (1.0 - pglass);
     let nz = mnoise(p * 9.0) * 0.6 + mnoise(p * 23.0) * 0.4;
     // chipped paint: blotches eat into the paint where damage is high
     let chip = smoothstep(0.72, 0.78, nz + dmg * 0.4 - 0.12);
@@ -3960,6 +4293,7 @@ struct VO {
     let grime = saturate(dmg * 0.4 * nz * 1.3 + gdm * (0.12 + 0.3 * smoothstep(0.2, -0.2, p.y)) * smoothstep(0.35, 0.75, nz));
     albedo = mix(albedo, vec3f(0.05, 0.042, 0.034), grime);
     gloss *= 1.0 - grime * 0.8 - chip * 0.5;
+    coat *= (1.0 - grime) * (1.0 - chip * step(0.05, dmg)) * (1.0 - scr * 0.6);
   }
   let ndl = max(dot(n, L), 0.0);
   let land = mix(terrainShade(in.world.xz), vec2f(1.0), saturate(G.sky2.w * 0.5));     // (above the ground's shadow once it flies)
@@ -3975,7 +4309,18 @@ struct VO {
   let gnd = vec3f(0.24, 0.17, 0.105) * (G.sky1.xyz * max(L.y, 0.0) * land.x + G.sky2.xyz);
   let env = mix(gnd, mix(G.sky3.xyz * 0.8, G.sky4.xyz, pow(saturate(r.y), 0.5)), smoothstep(-0.06, 0.06, r.y));
   c += (sunCol * spec * 0.16 + env * land.y * (0.025 + 0.24 * fres)) * gloss;   // satin, not mirror
-  if (!glassEmitOff) { c += I.emissive.rgb; }
+  if (coat > 0.0) {
+    // varnish: a tight sun highlight, a clearer mirror at grazing angles, and tiny metal flakes that catch the sun close up
+    let nh = max(dot(n, hv), 0.0);
+    let flake = pow(mhash(floor(in.lp * 260.0)), 24.0) * (1.0 - smoothstep(0.002, 0.005, bodyAA));
+    c += coat * (sunCol * (pow(nh, 260.0) * 0.45 + flake * pow(nh, 6.0) * 0.5) * ndl + env * land.y * (0.03 + 0.3 * fres));
+  }
+  if (!glassEmitOff && I.emissive.w < 3.5) { c += I.emissive.rgb; }
+  if (hole > 0.0) {
+    let ld = normalize(vec3f(dot(I.model[0].xyz, -v), dot(I.model[1].xyz, -v), dot(I.model[2].xyz, -v)));
+    let behind = mix(gnd, mix(G.sky3.xyz * 0.8, G.sky4.xyz, pow(saturate(-v.y), 0.5)), smoothstep(-0.06, 0.06, -v.y));
+    c = mix(c, cabin(in.lp, ld, G.sky2.xyz + G.sky1.xyz * 0.12 + explosionLight(in.world, n, 0.0) * 0.5, behind), hole);
+  }
   let dist = length(in.world - G.camPos);
   return vec4f(aerial(c, in.world, dist), 1.0);
 }

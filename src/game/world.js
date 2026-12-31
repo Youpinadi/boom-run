@@ -50,11 +50,12 @@ export function fbm(x, y, oct) {
   return sum / nrm;
 }
 function biomeType(cx, cy) {
+  if (hashI(Math.floor(cx / 3) + 91, Math.floor(cy / 3) + 517) < 0.12) return 8;     // a wide sand desert
   const r = hashI(cx + 7, cy + 733);
-  return r < 0.34 ? 0 : r < 0.52 ? 1 : r < 0.66 ? 2 : r < 0.8 ? 3 : 4;
+  return r < 0.16 ? 0 : r < 0.28 ? 1 : r < 0.37 ? 2 : r < 0.46 ? 3 : r < 0.57 ? 4 : r < 0.7 ? 5 : r < 0.81 ? 6 : r < 0.91 ? 7 : 8;
 }
-// Weights of the special regions (red clay, salt, dark gravel, 4th), like the shader's biome()
-function biomeAt(x, z) {
+// Weights of the special regions (red clay, salt, dark gravel, meadow, savanna, badlands, mossy stone, dunes), like the shader's biome()
+export function biomeAt(x, z) {
   const wx = x + TOFF[0] * 0.7 + (gnoise(x * 0.005 + 3, z * 0.005 + 7) - 0.5) * 150 + (gnoise(x * 0.02 + 5, z * 0.02 + 1) - 0.5) * 30;
   const wz = z + TOFF[1] * 0.7 + (gnoise(x * 0.005 + 11, z * 0.005 + 2) - 0.5) * 150 + (gnoise(x * 0.02 + 2, z * 0.02 + 9) - 0.5) * 30;
   const gx = wx / 320, gz = wz / 320, cx = Math.floor(gx), cz = Math.floor(gz);
@@ -65,21 +66,34 @@ function biomeAt(x, z) {
     const d = Math.hypot(gx - ax - hashI(ax + 401, az + 17), gz - az - hashI(ax + 23, az + 409));
     ds.push([d, ax, az]); d1 = Math.min(d1, d);
   }
-  const acc = [0, 0, 0, 0]; let ws = 0;
+  const acc = [0, 0, 0, 0, 0, 0, 0, 0]; let ws = 0;
   for (const [d, ax, az] of ds) { const wt = Math.exp(-(d - d1) * 160 / 14); const t = biomeType(ax, az); if (t) acc[t - 1] += wt; ws += wt; }
   const k = (0.35 + 0.65 * sstep(ROAD_HW + 2, ROAD_HW + 14, Math.abs(roadSD(x, z)))) / ws;
   return acc.map((a) => a * k);
 }
+// The region the sky takes its clouds from: the one that fills most of the surroundings (0 = plain soil, 1..8 as above)
+export function regionAround(x, z) {
+  const n = new Array(9).fill(0);
+  for (let i = 0; i < 9; i++) {
+    const a = i * Math.PI / 4, r = i < 8 ? 110 : 0, X = x + Math.cos(a) * r, Z = z + Math.sin(a) * r;
+    const k = 0.35 + 0.65 * sstep(ROAD_HW + 2, ROAD_HW + 14, Math.abs(roadSD(X, Z)));
+    let rest = 1;
+    biomeAt(X, Z).forEach((w, j) => { n[j + 1] += w / k * (i < 8 ? 1 : 2); rest -= w / k; });
+    n[0] += Math.max(0, rest) * (i < 8 ? 1 : 2);
+  }
+  return n.indexOf(Math.max(...n));
+}
 const sandAt = (x, z) => sstep(0.48, 0.72, fbm(x * 0.018 + 40, z * 0.018 + 2, 4));
 export function desertAt(x, z) {
   const b = biomeAt(x, z);
-  return Math.min(1, Math.max(b[0] + b[1], sandAt(x, z)));
+  return Math.min(1, Math.max(b[0] + b[1] + b[5] + b[7], sandAt(x, z)));
 }
-// Colour of the loose soil (same as the blast waves' dust in fluid.js)
+// Colour of the loose soil (same as dustTint() in the shaders)
 export function groundTint(x, z) {
   const b = biomeAt(x, z);
   let t = [0.36, 0.235, 0.15];
   const to = (c, k) => { t = t.map((v, i) => v + (c[i] - v) * Math.min(1, k)); };
   to([0.44, 0.345, 0.24], sandAt(x, z)); to([0.42, 0.2, 0.115], b[0]); to([0.56, 0.52, 0.45], b[1]); to([0.13, 0.12, 0.115], b[2]);
+  to([0.4, 0.29, 0.15], b[4]); to([0.46, 0.28, 0.19], b[5]); to([0.2, 0.185, 0.14], b[6]); to([0.52, 0.31, 0.15], b[7]);
   return t;
 }

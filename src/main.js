@@ -27,7 +27,8 @@
   const canvas = document.getElementById('scene');
   const context = canvas.getContext('webgpu');
   const canvasFormat = navigator.gpu.getPreferredCanvasFormat();
-  context.configure({ device, format: canvasFormat, alphaMode: 'opaque' });
+  // (the glass counter reads the finished picture back, to bend it)
+  context.configure({ device, format: canvasFormat, alphaMode: 'opaque', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING });
 
   const HDR_FORMAT = 'rgba16float';
   const DEPTH_FORMAT = 'depth24plus';
@@ -80,7 +81,9 @@
   // Explosion look: which techniques of the smoke/fire model are in use (see ALGO in fluid.js)
   const A = window.SHADERS.fluid.ALGO;
   const BOOM_LOOKS = {
-    full: { label: 'Everything', mask: 31 },
+    lobes: { label: 'Cracked fire lobes', mask: A.crust | A.colour | A.detail },
+    sheets: { label: 'Flame sheets', mask: A.sheets | A.crust | A.colour | A.detail },
+    full: { label: 'Everything', mask: 127 },
     sharp: { label: 'Sharp billows', mask: A.sharp },
     fire: { label: 'Real combustion', mask: A.fire },
     detail: { label: 'Carried detail', mask: A.detail },
@@ -88,8 +91,8 @@
     colour: { label: 'Real fire colours', mask: A.colour },
     classic: { label: 'Classic', mask: 0 },
   };
-  settings.algo = A.colour;   // the chosen default: real fire colours
-  try { const v = localStorage.getItem('boomrun.look'); if (v !== null && +v >= 0 && +v <= 31) settings.algo = +v | 0; } catch (e) { /* storage blocked */ }
+  settings.algo = BOOM_LOOKS.sheets.mask;   // the chosen default
+  try { const v = localStorage.getItem('boomrun.look5'); if (v !== null && +v >= 0 && +v <= 127) settings.algo = +v | 0; } catch (e) { /* storage blocked */ }
   { const u = new URLSearchParams(location.search).get('boom'); if (BOOM_LOOKS[u]) settings.algo = BOOM_LOOKS[u].mask; }
   const using = (bit) => (settings.algo & bit) !== 0;
 
@@ -270,8 +273,8 @@
   });
   // Photoscanned ground (assets/ground): one array layer per material. The game starts on neutral 1x1
   // placeholders and swaps the real textures in once they're loaded, so nothing waits for the download.
-  const GROUND_MATS = ['soil', 'sand', 'turf', 'rock', 'clay', 'salt', 'gravel', 'asphalt', 'wood'];
-  const GROUND_MEAN = [[154, 120, 84], [148, 113, 79], [118, 106, 79], [133, 107, 82], [208, 172, 132], [135, 126, 109], [150, 131, 110], [64, 60, 55], [98, 77, 60]];
+  const GROUND_MATS = ['soil', 'sand', 'turf', 'rock', 'clay', 'salt', 'gravel', 'asphalt', 'wood', 'moss', 'slab', 'ripple'];
+  const GROUND_MEAN = [[154, 120, 84], [148, 113, 79], [118, 106, 79], [133, 107, 82], [208, 172, 132], [135, 126, 109], [150, 131, 110], [64, 60, 55], [98, 77, 60], [108, 107, 87], [195, 156, 118], [145, 134, 122]];
   const groundTex = (format, size, mips) => device.createTexture({
     size: [size, size, GROUND_MATS.length], format, mipLevelCount: mips,
     usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT,
@@ -339,7 +342,7 @@
   // ---------------------------------------------------------------------------
   // Buffers
   // ---------------------------------------------------------------------------
-  const UNIFORM_FLOATS = 648;
+  const CLOUD_AT = 648, UNIFORM_FLOATS = CLOUD_AT + 16;
   const meshCenter = [0, 0];
   const uniforms = new Float32Array(UNIFORM_FLOATS);
   const uniformBuf = device.createBuffer({
@@ -1282,21 +1285,54 @@
   function plumeNode(pl, x, y, z, dir, age) {
     const a = pl.along;     // slow swelling along the trail, so it isn't a perfect tube
     const k = 1 + 0.2 * Math.sin(a * 0.55) + 0.14 * Math.sin(a * 0.23 + 1.3);
+    if (pl.jet) return { r: 0.3, x, y, z, x0: x, y0: y, z0: z, vx: dir[0] * 5, vy: dir[1] * 5, vz: dir[2] * 5, age, k, w: pl.w, lift: -0.8 };
     if (pl.kind) return { r: 0.14, x, y, z, x0: x, y0: y, z0: z, vx: pl.v[0], vy: pl.v[1], vz: pl.v[2], age, k, w: pl.w, big: pl.big || 0, lift: (pl.kind === 1 ? 1.5 : 0.7) * (1 + (pl.big || 0)) };
     return { r: 0.16, x, y, z, x0: x, y0: y, z0: z, vx: -dir[0] * 7, vy: -dir[1] * 7, vz: -dir[2] * 7, age, k, lift: 2.2 + 1.8 * Math.sin(a * 0.9) * Math.sin(a * 0.41) };   // hotter lumps rise more
   }
   function feedPlume(pl, a, b, dir, dt) {
     const dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2], flown = Math.hypot(dx, dy, dz);
-    let d = PLUME_GAP - pl.left;
-    for (; d <= flown; d += PLUME_GAP) {
+    const GAP = pl.gap || PLUME_GAP;
+    let d = GAP - pl.left;
+    for (; d <= flown; d += GAP) {
       const f = d / flown;
-      pl.along += PLUME_GAP;
+      pl.along += GAP;
       pl.nodes.push(plumeNode(pl, a[0] + dx * f, a[1] + dy * f, a[2] + dz * f, dir, (1 - f) * dt));
     }
-    pl.left = flown - (d - PLUME_GAP);
+    pl.left = flown - (d - GAP);
     pl.head = plumeNode(pl, b[0], b[1], b[2], dir, 0);     // the open end follows the nozzle
     pl.fed = true;
     if (pl.kind && !plumes.includes(pl)) plumes.push(pl);     // the scene was cleared meanwhile
+  }
+  // Fingers of smoke and earth shot out of a blast in every direction: ballistic, fast at first, each drawing a trail.
+  // kind 3 = earth, 4 = pale smoke, 5 = dark smoke
+  const JET_T = 0.55, JET_LIFE = 2.3, jets = [];
+  // smoky 0..1: from one or two thin fingers to a thick crown of them; the spread, sizes and colours change too
+  function throwJets(x, y, z, R, air, smoky) {
+    const max = MOBILE ? 7 : plumeCount > 500 ? 6 : 18;
+    const n = Math.min(max, Math.round(smoky * 18 + rand(-1, 1.5))), a0 = Math.random() * 6.28;
+    const fan = Math.random() < 0.35 ? rand(1.2, 2.8) : 6.28;           // sometimes all to one side
+    const flat = rand(0.6, 2.2), long = rand(0.7, 1.15), thick = rand(0.7, 1.25), shade = Math.floor(Math.random() * 3);
+    for (let i = 0; i < n; i++) {
+      const up = air ? rand(-0.8, 0.95) : 0.06 + 0.9 * Math.pow(Math.random(), flat), c = Math.sqrt(1 - up * up);
+      const az = a0 + (fan > 6 ? (i + rand(-0.45, 0.45)) * 2.39996 : rand(-0.5, 0.5) * fan);
+      const pl = startPlume(3 + (Math.random() < 0.5 ? shade : Math.floor(Math.random() * 3)));
+      pl.jet = true; pl.gap = Math.max(1, R * 0.2); pl.w = R * rand(0.045, 0.125) * thick; pl.v = [0, 0, 0];
+      jets.push({ pl, o: [x, y, z], d: [Math.cos(az) * c, up, Math.sin(az) * c], from: R * 0.5, reach: R * rand(1.1, 3.3) * long, W: pl.w, t: 0, p: null });
+    }
+  }
+  function stepJets(dt) {
+    if (dt <= 0) return;
+    for (let i = jets.length - 1; i >= 0; i--) {
+      const j = jets[i];
+      j.t += dt;
+      const e = 1 - Math.exp(-5.5 * j.t), l = j.from + j.reach * e, p = [j.o[0] + j.d[0] * l, j.o[1] + j.d[1] * l - 7 * j.t * j.t, j.o[2] + j.d[2] * l];
+      p[1] = Math.max(p[1], cpuHeightAt(p[0], p[2]) + 0.4);
+      j.pl.w = j.W * (0.6 + 0.8 * e) * (1 - 0.75 * Math.max(0, j.t / JET_T - 0.7) / 0.3);     // swells on its way out, ends in a point
+      if (!j.p) j.p = [j.o[0] + j.d[0] * j.from, j.o[1] + j.d[1] * j.from, j.o[2] + j.d[2] * j.from];
+      feedPlume(j.pl, j.p, p, j.d, dt);
+      j.p = p;
+      if (j.t > JET_T) jets.splice(i, 1);
+    }
   }
   // A missile leaving its tube lights up the car and the ground around. The flame and the smoke are the plume's own
   function launchBlast(a) { addLight({ x: a[0], y: a[1] + 0.3, z: a[2], i0: 12, cool: 0.09, rise: 0, maxRise: 0 }); }
@@ -1346,7 +1382,7 @@
     const wx = settings.wind, wz = settings.wind * 0.3, T = simTime * 0.5;
     const list = [], cars = dt > 0 && plumes.length && game && game.plumeCars ? game.plumeCars() : [];
     for (let i = plumes.length - 1; i >= 0; i--) {
-      const pl = plumes[i], N = pl.nodes, LIFE = pl.kind ? TIRE_LIFE : PLUME_LIFE;
+      const pl = plumes[i], N = pl.nodes, LIFE = pl.jet ? JET_LIFE : pl.kind ? TIRE_LIFE : PLUME_LIFE;
       if (dt > 0) {
         if (!pl.fed && pl.head) { N.push(pl.head); pl.head = null; }   // the missile is gone: the end drifts off too
         pl.fed = false;
@@ -1382,7 +1418,10 @@
         // bursts open behind the nozzle, then widens slowly; the same smoke in a wider tube is thinner
         n.r = 0.16 + n.k * (0.85 * (1 - Math.exp(-5 * n.age)) + 0.24 * n.age);
         n.d = 26 * Math.pow(0.16 / n.r, 0.75) * Math.pow(Math.max(0, 1 - n.age / PLUME_LIFE), 1.2);
-        if (pl.kind) {
+        if (pl.jet) {
+          n.r = n.w * n.k * (0.75 + 0.75 * (1 - Math.exp(-4 * n.age)) + 0.3 * n.age);
+          n.d = 3.4 * Math.pow(1 / Math.max(n.r, 0.4), 0.6) * Math.pow(Math.max(0, 1 - n.age / LIFE), 1.3);
+        } else if (pl.kind) {
           n.r = 0.14 + n.k * (0.42 * (1 - Math.exp(-5 * n.age)) + 0.42 * n.age) * (1 + 1.1 * n.big);
           n.d = (pl.kind === 1 ? 1.5 : 1.7) * (1 + 0.5 * n.big) * n.w * Math.min(1, n.age * 12 + 0.25) * Math.pow(0.5 / n.r, 0.8) * Math.pow(Math.max(0, 1 - n.age / LIFE), 1.4);
         }
@@ -1688,12 +1727,25 @@
     for (const [, a, b] of sim.bg.shiftHalf) enc.copyTextureToTexture({ texture: b }, { texture: a }, sim.lowDims);
   }
 
+  // Blasts still burning: fire only exists inside the smoke volume, so it has to contain them (a missile can hit well
+  // ahead of the car). The newest one comes first.
+  const burningAway = (x, z) => burning.some((b) => b.until > simTime && Math.hypot(b.x - x, b.z - z) > 40);
+  const burning = [];   // { x, z, y: ground, m: room it needs to the walls (m), until: sim time }
   // Slide the smoke volume by whole cells so it stays centered on the player
   function followFluid(fx, fz) {
     const c = domainCenter();
-    const wantY = cpuHeightAt(fx, fz) - 10;
+    let wantY = cpuHeightAt(fx, fz) - 10, must = false;
+    if (Math.max(Math.abs(fx - c[0]), Math.abs(fz - c[1])) < 14) { fx = c[0]; fz = c[1]; }
+    for (let i = burning.length - 1; i >= 0; i--) if (burning[i].until < simTime) burning.splice(i, 1);
+    for (const b of burning) {
+      const lim = DOMAIN.width / 2 - b.m;
+      fx = clamp(fx, b.x - lim, b.x + lim); fz = clamp(fz, b.z - lim, b.z + lim);
+      if (b.y - 4 < wantY) wantY = b.y - 4;
+      if (b.y - 2 < DOMAIN.min[1]) must = true;
+    }
+    if (Math.max(Math.abs(fx - c[0]), Math.abs(fz - c[1])) > sim.cs) must = true;
     const dy = wantY - DOMAIN.min[1];
-    if (Math.max(Math.abs(fx - c[0]), Math.abs(fz - c[1])) < 14 && Math.abs(dy) < 5) return;
+    if (!must && Math.abs(dy) < 5) return;
     // even counts, so the half-resolution grids move by whole cells too
     const even = (d) => 2 * Math.round(d / sim.cs / 2);
     const ox = even(fx - c[0]), oz = even(fz - c[1]), oy = even(dy);
@@ -1916,6 +1968,7 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
 
   // Ray from screen point onto the ground plane (y = 0)
   function pickGround(clientX, clientY) {
+    if (!invViewProj) return null;       // nothing drawn yet
     const x = (clientX / window.innerWidth) * 2 - 1;
     const y = 1 - (clientY / window.innerHeight) * 2;
     const n = M.transform(invViewProj, x, y, 0, 1);
@@ -2017,8 +2070,9 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
   function detonate(x, z, power = settings.power, presetName = settings.preset, exact = false) {
     const base = PRESETS[presetName];
     // every shot is a little different: size, fuel, soot, punch
+    const smoky = Math.pow(Math.random(), 1.3);      // 0 clean .. 1 very smoky: every blast is different
     const P = Object.assign({}, base, {
-      radius: base.radius * rand(0.85, 1.2), fuel: base.fuel * rand(0.75, 1.3), soot: base.soot * rand(0.6, 1.5),
+      radius: base.radius * rand(0.85, 1.2), fuel: base.fuel * rand(0.75, 1.3), soot: base.soot * (0.45 + 1.35 * smoky),
       blast: base.blast * rand(0.8, 1.2), stretch: (base.stretch || 1) * rand(0.85, 1.25),
       heat: (base.heat ?? 1) * rand(0.85, 1.15), dirt: (base.dirt || 0) + (Math.random() < 0.3 ? rand(0, 0.5) : 0),
     });
@@ -2033,6 +2087,7 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
     }
     const gy = cpuHeightAt(x, z);
     const cx = x, cy = gy + 0.6 * radius + (P.air || 0) * s, cz = z;
+    if (!window.__noHold) burning.push({ x, z, y: gy, m: Math.min(radius * 1.8 + 4, 30), until: simTime + 3 + clamp((Math.hypot(x - camPos[0], z - camPos[2]) - 40) / 30, 0, 4) });     // far ones: until the car gets there
 
     // Volumetric fireball: an emitter injected into the fluid grid
     emitters.push({ x: cx, y: cy, z: cz, radius, age: 0, fuel: P.fuel, soot: P.soot, blast: P.blast * Math.sqrt(s),
@@ -2135,6 +2190,8 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
         rand(5, 9), 0, KIND.debris, rand(0.08, 0.3) * Math.sqrt(s), rand(0.2, 0.8), 0.12, 0, 0.05, 0);
     }
 
+    if (P.fuel > 0.25) throwJets(cx, cy, cz, radius, !!P.air, smoky);
+
     // Scene light that follows the rising, cooling fireball
     addLight({ x: cx, y: cy + 1, z: cz, i0: 600 * P.light * power, cool: 0.35, rise: 4, maxRise: 20 * s });
     scorches.push([cx, cz, radius * 0.9 * P.scorch, 1]);
@@ -2212,9 +2269,9 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
     lights.length = 0;
     scorches.length = 0; laid.length = 0; carPath.length = 0;
     if (game) game.resetRocks();
-    emitters.length = 0; fires.length = 0;
+    emitters.length = 0; fires.length = 0; burning.length = 0;
     craters.length = 0;
-    plumes.length = 0; puffs.length = 0;
+    plumes.length = 0; puffs.length = 0; jets.length = 0;
     clearSim();
     events.length = 0;
     scratchCount = 0;
@@ -2566,6 +2623,7 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
   function writeUniforms(dt) {
     const u = uniforms;
     stepShocks(dt);
+    stepJets(dt);
     stepPlumes(dt);
     stepPuffs(dt);
     u.set(viewProj, 0);
@@ -2587,7 +2645,11 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
     if (!isFinite(writeUniforms.adapt)) writeUniforms.adapt = 1;
     window.__adaptDbg = writeUniforms.adapt;
     // day <-> night: a sunset or sunrise of NIGHT_SHIFT seconds of real time, slow motion included
-    { const S = window.SKY, now = performance.now(), step = (dt > 0 ? Math.min((now - (S.last || now)) / 1000, 0.1) : 0) / NIGHT_SHIFT; S.last = now; S.nightK += Math.max(-step, Math.min(step, S.nightTarget - S.nightK)); }
+    const skyDt = dt > 0 ? Math.min((performance.now() - (window.SKY.last || performance.now())) / 1000, 0.1) : 0;
+    { const S = window.SKY, step = skyDt / NIGHT_SHIFT; S.last = performance.now(); S.nightK += Math.max(-step, Math.min(step, S.nightTarget - S.nightK)); }
+    // the clouds take after the region around the car, and morph when it changes
+    if (game && (writeUniforms.sky = (writeUniforms.sky || 0) + 1) % 30 === 1) window.SKY.morph.want = game.skyRegion();
+    u.set(window.SKY.stepClouds(skyDt), CLOUD_AT);
     const lit = window.SKY.lit();
     u.set([...lit.sun, lit.k], 236); u.set([...lit.sunCol, lit.cover], 240); u.set([...lit.ambient, 0], 244); u.set([...lit.horizon, 0], 248); u.set([...lit.zenith, 0], 252);
     u[48] = settings.exposure * writeUniforms.adapt * (1 + 1.1 * lit.k); u[49] = settings.bloom; u[50] = 0; u[51] = scorches.length;
@@ -3002,6 +3064,10 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
     out.setBindGroup(0, targets.compositeBG);
     out.draw(3);
     out.end();
+    if (game && game.drawGlass) {
+      game.drawGlass({ enc, scene: context.getCurrentTexture(), glow: targets.bloomViews[3], exposure: uniforms[48] * 1.5,
+        right: camRight, up: camUp, sun: sunNow, sunK: 1 - 0.8 * window.SKY.lit().k });
+    }
 
     const doEmpty = scheduleEmptyCheck(enc, performance.now());
     let readback = false;
@@ -3112,7 +3178,6 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
     if (k === 'p') {   // toggle explosion particles (works while driving)
       const bp = document.getElementById('boomParticles');
       bp.checked = !bp.checked; bp.dispatchEvent(new Event('change'));
-      if (game && game.popup) game.popup(bp.checked ? 'PARTICLES ON' : 'PARTICLES OFF');
       return;
     }
     if (game && game.active) return; // keys drive the car while playing
@@ -3215,23 +3280,22 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
   const lookBoxes = [...document.querySelectorAll('[data-algo]')];
   for (const k in BOOM_LOOKS) lookSel.add(new Option(BOOM_LOOKS[k].label, k));
   lookSel.add(new Option('Custom mix', 'custom'));
-  function setLook(mask, tell) {
+  function setLook(mask, save = true) {      // only a choice made by hand is remembered, or an old default would stick
     settings.algo = mask;
     const k = Object.keys(BOOM_LOOKS).find((n) => BOOM_LOOKS[n].mask === mask) || 'custom';
     lookSel.value = k;
     lookSel.options[lookSel.options.length - 1].disabled = k !== 'custom';
     for (const b of lookBoxes) b.checked = using(A[b.dataset.algo]);
-    try { localStorage.setItem('boomrun.look', mask); } catch (e) { /* storage blocked */ }
-    if (tell && game && game.popup) game.popup('EXPLOSIONS: ' + BOOM_LOOKS[k].label.toUpperCase());
+    if (save) try { localStorage.setItem('boomrun.look5', mask); } catch (e) { /* storage blocked */ }
   }
-  setLook(settings.algo);
+  setLook(settings.algo, false);
   window.__setLook = (k) => setLook(BOOM_LOOKS[k].mask);
   lookSel.addEventListener('change', () => { if (BOOM_LOOKS[lookSel.value]) setLook(BOOM_LOOKS[lookSel.value].mask); });
   for (const b of lookBoxes) b.addEventListener('change', () => setLook(b.checked ? settings.algo | A[b.dataset.algo] : settings.algo & ~A[b.dataset.algo]));
   window.addEventListener('keydown', (e) => {
     if (e.key.toLowerCase() !== 'b' || e.ctrlKey || e.metaKey || e.altKey || e.repeat || e.target instanceof HTMLInputElement) return;
     const ks = Object.keys(BOOM_LOOKS), i = ks.indexOf(lookSel.value);
-    setLook(BOOM_LOOKS[ks[(i + 1) % ks.length]].mask, true);
+    setLook(BOOM_LOOKS[ks[(i + 1) % ks.length]].mask);
   });
   const bqBtn = document.getElementById('boomQBtn');
   function setBoomQuality(q) {
@@ -3396,6 +3460,7 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
   // The game's modules use `api` as soon as they load, so it is filled in first
   const { api } = await import('./game/api.js');
   Object.assign(api, {
+    device, canvasFormat,
     detonate: (x, z, power, preset, exact) => detonate(x, z, power, preset, exact),
     // (cx, cz): a point between the car and the crater. The editable ground is moved there first if
     // needed, so that a distant crater can't fall partly outside it.
@@ -3410,14 +3475,17 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
     mobile: MOBILE,
     shocks: () => shocks, laid: () => laid,
     setPads: (a) => uniforms.set(a, 284),
-    inFire, addRut, addSkid, spawnDust, detonateFar, addPrint, startPlume, feedPlume, launchBlast, landDust, setDents, setDentFrame, addTrailSeg,
+    inFire, fireballs: () => fires,
+    // is this point in the picture, not too close to its edges?
+    onScreen: (p) => { if (!viewProj) return false; const q = M.transform(viewProj, p[0], p[1], p[2], 1); return q[3] > 0.5 && Math.abs(q[0]) < q[3] * 0.95 && Math.abs(q[1]) < q[3] * 0.95; },
+    addRut, addSkid, spawnDust, detonateFar, addPrint, startPlume, feedPlume, launchBlast, landDust, setDents, setDentFrame, addTrailSeg,
     rockShapes: () => rocks.shapes,
     waterAt: cpuWaterAt, addWaveDrop, spawnSplash, spawnSmoke, stampWater,
     // glass shard: tiny glinting fleck, ballistic, settles on the ground
     spawnGlass: (x, y, z, vx, vy, vz) => add(x, y, z, vx, vy, vz, 1.4 + Math.random() * 1.2, 0, 9, 0.012 + Math.random() * 0.01, 0, 0, 0, 0.3, 0),
     // glowing streak point (boost light trails): fire-colored by temp, nearly weightless, short-lived
     spawnStreak: (x, y, z, vx, vy, vz, life, size, temp) => add(x, y, z, vx, vy, vz, life, 0, KIND.spark, size, temp, 0, 1, 5, 0),
-    domainCenter,
+    domainCenter, burningAway,
     carModel: carGLB.nodes,
     petModels: petsGLB.animals.map((a) => ({ name: a.name, nodes: a.nodes })),
     carPrimitives: (mi) => carGLB.meshes[mi].map((p, pi) => ({ key: `car:${mi}:${pi}`, name: p.material.name, color: p.material.color })),
