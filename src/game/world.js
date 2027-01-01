@@ -71,6 +71,18 @@ export function biomeAt(x, z) {
   const k = (0.35 + 0.65 * sstep(ROAD_HW + 2, ROAD_HW + 14, Math.abs(roadSD(x, z)))) / ws;
   return acc.map((a) => a * k);
 }
+// Is this spot in the sand desert? (mirror of inDunes() in the terrain shader)
+export function inDunes(x, z) {
+  const gx = (x + TOFF[0] * 0.7 + (gnoise(x * 0.005 + 3, z * 0.005 + 7) - 0.5) * 150 + (gnoise(x * 0.02 + 5, z * 0.02 + 1) - 0.5) * 30) / 320;
+  const gz = (z + TOFF[1] * 0.7 + (gnoise(x * 0.005 + 11, z * 0.005 + 2) - 0.5) * 150 + (gnoise(x * 0.02 + 2, z * 0.02 + 9) - 0.5) * 30) / 320;
+  const cx = Math.floor(gx), cz = Math.floor(gz);
+  let best = 99, kind = 0;
+  for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) {
+    const ax = cx + i, az = cz + j, d = Math.hypot(gx - ax - hashI(ax + 401, az + 17), gz - az - hashI(ax + 23, az + 409));
+    if (d < best) { best = d; kind = biomeType(ax, az); }
+  }
+  return kind === 8;
+}
 // The region the sky takes its clouds from: the one that fills most of the surroundings (0 = plain soil, 1..8 as above)
 export function regionAround(x, z) {
   const n = new Array(9).fill(0);

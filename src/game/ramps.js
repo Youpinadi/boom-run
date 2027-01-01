@@ -1,6 +1,6 @@
 // Where the ramps stand and their shape (CPU mirror of the terrain shader).
 import { TAU } from './math.js';
-import { ROAD_HW, TR, hashI, roadDX, roadSD, roadX } from './world.js';
+import { ROAD_HW, TR, hashI, inDunes, roadDX, roadSD, roadX } from './world.js';
 
 export const SP = 60, PAD_LEN = 8, PAD_W = 5;
 function chainOf(k) {
@@ -52,13 +52,21 @@ function kitFrame(k, K) {
   let dx = tx * fwd + nx * side * 0.08, dz = tz * fwd + nz * side * 0.08; const dl = Math.hypot(dx, dz); dx /= dl; dz /= dl;
   return { ox: roadX(zc) + nx * side * off - dx * K.KT * 0.5, oz: zc + nz * side * off - dz * K.KT * 0.5, dx, dz };
 }
+// In the sand desert, a dune stands in for the ramp (mirror of sandKicker in the terrain shader). x, z: its middle
+function sandKicker(x, z, dx, dz, hw, a, b) {
+  const H = hw * mix(0.3, 0.4, a), S = mix(0.27, 0.38, b), L = H * 1.7 / S, KT = L + H / 0.55;
+  return { ox: x - dx * KT / 2, oz: z - dz * KT / 2, dx, dz, LT: L, KT: KT + 40, W: hw, tw: 0, S, dune: true };
+}
+// These are asked for every frame and never change
+const cached = (fn) => { const m = new Map(); return (...k) => { const id = k.join(); if (!m.has(id)) { if (m.size > 2000) m.clear(); m.set(id, fn(...k)); } return m.get(id); }; };
 // Ramps out in the open (mirror of bigRamp in the terrain shader): start of the face, direction
-export function openRamp(cx, cz) {
+export const openRamp = cached((cx, cz) => {
   const r0 = hashI(cx + 101, cz + 7);
   if (r0 >= 0.92 || hashI(cx + 211, cz + 97) > 0.3) return null;
   const x = (cx + (hashI(cx + 9, cz + 1) - 0.5) * 0.3) * 80, z = (cz + (hashI(cx + 4, cz + 8) - 0.5) * 0.3) * 80;
   if (Math.abs(roadSD(x, z)) < 42) return null;
   const a = hashI(cx + 3, cz + 55) * TAU, dx = Math.sin(a), dz = Math.cos(a), rv = hashI(cx + 91, cz + 41);
+  if (inDunes(x, z)) return sandKicker(x, z, dx, dz, 15, hashI(cx + 131, cz + 59), hashI(cx + 61, cz + 173));
   const L = r0 < 0.16 ? (rv < 0.5 ? 36 : 49) : r0 < 0.28 ? 50 : r0 < 0.38 ? 40 : rv < 0.35 ? 43 : 49;   // kit lengths
   const sd = hashI(cx + 77, cz + 3) < 0.5 ? 1 : -1;
   const rollers = r0 < 0.16 && rv < 0.5, hip = r0 >= 0.38 && rv < 0.35;
@@ -67,11 +75,12 @@ export function openRamp(cx, cz) {
   if (rollers) return { ...base, LT: 36, W: 7 };
   const v = varyKit(r0 < 0.16 ? 15 : r0 < 0.28 ? 14 : r0 < 0.38 ? 10 : hip ? 11 : 15, !!tw, hashI(cx + 131, cz + 59), hashI(cx + 61, cz + 173));
   return { ...base, LT: v.L, S: v.S, W: tw ? 10 : r0 < 0.38 && r0 >= 0.28 ? 6 : 7 };
-}
-export function rampInfo(k) {     // roadside ramp k: start point, direction, length (mirror of padSlot / shaders)
+});
+export const rampInfo = cached((k) => {     // roadside ramp k: start point, direction, length (mirror of padSlot / shaders)
   const ch = chainOf(k);
   if (ch) {
     if (ch.i !== 0) return null;
+    if (inDunes(roadX((k + 1) * SP), (k + 1) * SP)) return null;
     const zc = k * SP;
     let tx = roadDX(zc), tz = 1; const tl = Math.hypot(tx, tz); tx /= tl; tz /= tl;
     const nx = tz, nz = -tx, LT = 10 + 3.5 + 38, off = ROAD_HW + 3.5 + 5.6;
@@ -79,5 +88,7 @@ export function rampInfo(k) {     // roadside ramp k: start point, direction, le
   }
   if (!kitSlot(k)) return null;
   const K = roadKit(k), F = kitFrame(k, K);
+  const mx = F.ox + F.dx * K.KT / 2, mz = F.oz + F.dz * K.KT / 2;
+  if (inDunes(mx, mz)) return sandKicker(mx, mz, F.dx, F.dz, Math.max(K.W, K.LW) / 2 + 3.5, hashI(k, 6101), hashI(k, 6103));
   return { ox: F.ox, oz: F.oz, dx: F.dx, dz: F.dz, LT: K.LT, KT: K.KT, type: K.type, W: K.W, tw: K.tw, S: K.S };
-}
+});

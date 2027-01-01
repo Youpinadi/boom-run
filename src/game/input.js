@@ -37,7 +37,7 @@ export function pollPad() {
   touch.pitch = b(12) > 0.5 ? 1 : b(13) > 0.5 ? -1 : Math.abs(y) > 0.25 ? -Math.sign(y) * Math.min(1, (Math.abs(y) - 0.25) / 0.65) : 0;
   const slow = edge('slow', b(4) > 0.5);
   if (slow > 0) { keys.enter = true; if (!inMenu) state.cineReq = state.t; }
-  if (slow < 0) { keys.enter = false; state.cineRelease = true; }
+  if (slow < 0) keys.enter = false;
   if (edge('fix', b(3) > 0.5) > 0 && state.mode !== 'menu') repairCar();
 }
 export function rumble(strong, weak, ms) {
@@ -68,9 +68,9 @@ window.addEventListener('keydown', (e) => {
     repairCar();
   }
   if (k === 'f') e.preventDefault();
-  if (k === 'enter' && !e.repeat && state.mode === 'playing') state.cineReq = state.t;   // Enter held in the air: slow-motion replay of the jump
+  if (k === 'enter' && !e.repeat && state.mode === 'playing') state.cineReq = state.t;   // Enter held in the air: slow-motion replay of the jump, pressed again during one: another angle
 });
-window.addEventListener('keyup', (e) => { const k = e.key.toLowerCase(); keys[k] = false; checkShift(e); if (k === 'meta') releaseAll(); if (k === 'enter') state.cineRelease = true; });
+window.addEventListener('keyup', (e) => { const k = e.key.toLowerCase(); keys[k] = false; checkShift(e); if (k === 'meta') releaseAll(); });
 window.addEventListener('blur', releaseAll);
 $('startBtn').addEventListener('click', () => { api.ensureAudio(); start(); });
 
@@ -123,7 +123,7 @@ if (api.mobile) {
   ui.querySelectorAll('.t-btn').forEach((b) => {
     const k = b.dataset.k;
     const on = (e) => { if (k === 'hand') state.cineReq = state.t; touch[k] = true; b.classList.add('on'); try { b.setPointerCapture(e.pointerId); } catch (_) { /* ignore */ } e.preventDefault(); };
-    const off = () => { if (k === 'hand' && touch[k]) state.cineRelease = true; touch[k] = false; b.classList.remove('on'); };
+    const off = () => { touch[k] = false; b.classList.remove('on'); };
     b.addEventListener('pointerdown', on);
     b.addEventListener('pointerup', off);
     b.addEventListener('pointercancel', off);

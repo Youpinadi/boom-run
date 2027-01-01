@@ -383,7 +383,7 @@ export function physicsStep(h) {
       car.air.top = Math.max(car.air.top || 0, car.pos[1] - car.air.y0);   // height gained since takeoff
       // The rear wheels leave the lip after the front ones and kick the nose down, which would send every jump
       // into a nose-dive. So, once clear of the ground, the pitch rate is set to follow the arc of the jump.
-      // Only the pitch: roll and yaw are whatever the takeoff gave, and after that the player can only speed them up or slow them down.
+      // Only the pitch: roll and yaw are whatever the takeoff gave, plus what the player adds (air.js).
       if (!car.air.arc && car.air.t > 0.05) {
         car.air.arc = true;
         const v2 = dot(car.vel, car.vel);

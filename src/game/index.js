@@ -2,7 +2,7 @@
 import { drawGlass } from './glass.js';
 import { api } from './api.js';
 import { addPetals, countPetals } from './air.js';
-import { desertAt, regionAround, roadDX, roadSD, roadX } from './world.js';
+import { desertAt, inDunes, regionAround, roadDX, roadSD, roadX } from './world.js';
 import { rampInfo } from './ramps.js';
 import { AIN, HULL, car, state, wheels } from './state.js';
 import { dentFromWorld, dents } from './damage.js';
@@ -27,6 +27,7 @@ export function createGame() {
   window.__boomCar = { shot: () => cine && cine.shot, pads: () => pads, roadSD, loopAt, pets, petBlast, rampInfo, ai, aiCar, aiWheels, AIN, car, wheels, HULL, state, dents, dentFromWorld, api, placeCar, instances: () => instances(), desertAt, wreckCar, rocks: rocksDebug };   // debug handle (console inspection)
 
   return {
+    inDunes,
     update,
     camera,
     timeScale: () => timeK,

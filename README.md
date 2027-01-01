@@ -48,8 +48,8 @@ petals you fly through (+0.1 per petal). Blasts, and the car itself, tear the pe
 roll away. Blasts throw the loose ones, and tear out or shatter the anchored ones close by.
 
 Right at takeoff, hold down for a backflip, or left / right for a barrel roll: the longer you hold (up to 0.4 s), the
-faster it spins. After that the arrows only adjust the turning already there: lean with a movement to
-make it faster (up to 1.5x), against it to slow it down (to 0.4x). They can't start, stop or reverse one. Up is also the
+faster it spins. After that the arrows push the turning both ways: leaning with a movement speeds it up
+quickly, leaning against it slows it down, stops it, then reverses it, but takes more time. Up is also the
 gas, so in the air it only counts once you let go and press it again.
 
 **Controller** (standard layout, Xbox names):
@@ -61,7 +61,7 @@ gas, so in the air it only counts once you let go and press it again.
 | `A` | Boost |
 | `B` | Handbrake |
 | `X` / `RB` | Missiles |
-| `LB` | Slow motion in the air (hold) |
+| `LB` | Slow motion (hold), press again during one to change the angle |
 | `Y` | Repair |
 | `Start` | Start / back on the wheels |
 

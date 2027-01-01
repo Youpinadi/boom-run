@@ -102,29 +102,26 @@
     fireball: { radius: 8, fuel: 1.6, soot: 1.0, blast: 22, crater: [0.55, 0.7], rim: [0.6, 14], sparks: 500, debris: 100, light: 1.0, scorch: 1.0 },
     highExplosive: { radius: 6, fuel: 0.7, soot: 0.8, blast: 40, crater: [1.0, 2.6], rim: [1.6, 24], sparks: 2200, debris: 550, light: 1.3, scorch: 1.2 },
     thermobaric: { radius: 10.5, fuel: 2.4, soot: 1.2, blast: 30, crater: [0.6, 1.6], rim: [1.1, 12], sparks: 900, debris: 220, light: 1.8, scorch: 1.5 },
-    // Detonates high above the ground: fireball in the air, shockwave + dust skirt below, no crater
-    airburst: { radius: 7, fuel: 1.2, soot: 0.7, blast: 34, crater: [0, 0], sparks: 1600, debris: 0, light: 1.5, scorch: 0.4, air: 13 },
-    // Small central pop, then two more blasts around it
-    cluster: { radius: 4, fuel: 0.6, soot: 0.6, blast: 30, crater: [0.8, 1.0], rim: [0.5, 20], sparks: 700, debris: 150, light: 0.9, scorch: 0.8, cluster: 2 },
+    // Detonates high above the ground: fireball in the air, shockwave + dust skirt below, wide shallow crater
+    airburst: { radius: 7, fuel: 1.2, soot: 0.7, blast: 34, crater: [0.7, 1.2], rim: [0.5, 14], sparks: 1600, debris: 0, light: 1.5, scorch: 0.4, air: 13 },
+    // Small central pop, then two to four more blasts of all kinds around it
+    cluster: { radius: 4, fuel: 0.6, soot: 0.6, blast: 30, crater: [0.8, 1.0], rim: [0.5, 20], sparks: 700, debris: 150, light: 0.9, scorch: 0.8 },
     // Burning fuel splashed in a line: low, rolling, very sooty, long scorch
-    napalm: { radius: 6, fuel: 3.2, soot: 1.7, blast: 9, crater: [0.3, 0.2], rim: [0.25, 9], sparks: 250, debris: 20, light: 1.6, scorch: 1.8, line: 2 },
+    napalm: { radius: 6, fuel: 3.2, soot: 1.7, blast: 9, crater: [0.3, 0.2], rim: [0.25, 9], sparks: 250, debris: 20, light: 1.6, scorch: 1.8 },
     // Huge slow fireball that lifts into a mushroom cloud
-    napalmBlob: { radius: 5, fuel: 3.0, soot: 1.8, blast: 7, crater: [0, 0], sparks: 120, debris: 0, light: 0.8, scorch: 1.6 },
-    // Buried charge: a tall column of earth thrown straight up, barely any fire
-    dirtGeyser: { radius: 5, fuel: 0.1, soot: 0.25, blast: 34, crater: [0.9, 2.2], rim: [1.9, 32], sparks: 150, debris: 900, light: 0.35, scorch: 0.5,
-      heat: 0.15, dirt: 3.2, stretch: 3.2, ring: 1.6, debrisUp: 1 },
+    napalmBlob: { radius: 5, fuel: 3.0, soot: 1.8, blast: 7, crater: [0.6, 0.8], rim: [0.4, 12], sparks: 120, debris: 0, light: 0.8, scorch: 1.6 },
     // Gas jet: a narrow pillar of fire roaring upward
     fireColumn: { radius: 4.5, fuel: 3.0, soot: 0.7, blast: 14, crater: [0.4, 0.5], rim: [0.6, 27], sparks: 400, debris: 40, light: 1.7, scorch: 1.4,
       heat: 1.4, stretch: 3.8, ring: 0.4 },
     // Fuel depot: a fireball, then secondary tanks cooking off one after another
     fuelDepot: { radius: 7, fuel: 2.2, soot: 1.4, blast: 20, crater: [0.5, 0.6], rim: [0.7, 16], sparks: 600, debris: 160, light: 1.5, scorch: 1.6, secondaries: 4 },
     // Walking barrage: a row of shells landing one after another
-    barrage: { radius: 3, fuel: 0.4, soot: 0.5, blast: 20, crater: [0.6, 0.6], rim: [0.45, 19], sparks: 300, debris: 100, light: 0.6, scorch: 0.6, walk: 2 },
+    barrage: { radius: 3, fuel: 0.4, soot: 0.5, blast: 20, crater: [0.6, 0.6], rim: [0.45, 19], sparks: 300, debris: 100, light: 0.6, scorch: 0.6 },
     // Shockwave: a low flash and a huge rolling dust ring
     shockwave: { radius: 6, fuel: 0.3, soot: 0.3, blast: 55, crater: [0.7, 1.0], rim: [0.8, 10], sparks: 900, debris: 250, light: 1.2, scorch: 0.8,
       heat: 0.6, dirt: 0.6, ring: 3.5 },
     // Fireworks-like burst: bright embers raining down in long arcs
-    emberBurst: { radius: 4, fuel: 0.7, soot: 0.5, blast: 18, crater: [0, 0], sparks: 300, debris: 0, light: 1.4, scorch: 0.3, air: 16,
+    emberBurst: { radius: 4, fuel: 0.7, soot: 0.5, blast: 18, crater: [0.8, 1.2], rim: [0.5, 14], sparks: 300, debris: 0, light: 1.4, scorch: 0.3, air: 16,
       embers: 420 },
     // Missile jump: the hit that digs the ramp (carved separately), and the fireball the car flies through
     jumpHit: { radius: 6.5, fuel: 1.3, soot: 0.7, blast: 30, crater: [0, 0], sparks: 1600, debris: 500, light: 1.3, scorch: 1.4, dirt: 0.5 },
@@ -361,7 +358,7 @@
   const S = window.SHADERS;
   if (MOBILE) {
     // Lighter terrain mesh and cloud march on phones
-    S.ground = S.ground.replace('const TER_N = 512u;', 'const TER_N = 256u;').replace('const TER_FINE = 96u;', 'const TER_FINE = 999u;');
+    S.ground = S.ground.replace('const TER_N = 512u;', 'const TER_N = 256u;');
     S.fluid.volume = S.fluid.volume.replace('let N = 56;', 'let N = 32;');
     for (const k of ['ground', 'print', 'shiftT']) S[k] = S[k].replace('const TRK_N = 2048u;', 'const TRK_N = 1024u;');
     for (const k of ['ground', 'waves', 'shiftW']) S[k] = S[k].replace('const WAVE_N = 256u;', 'const WAVE_N = 128u;');
@@ -385,17 +382,18 @@
   // Terrain index buffer, grouped in TCH x TCH-quad chunks (row-major) so chunks outside the view
   // can be skipped: the mesh surrounds the camera, so about half of it is behind
   const TCH = 32, TCHN = TER_N / TCH;
-  // The mesh follows the car, so its level of detail is fixed: chunks near the middle use every vertex,
-  // the others every second one (a quarter of the triangles). Along the seam the fine side drops its odd
+  // The mesh follows the car, so its level of detail is fixed: every vertex is used near the middle and far out (where
+  // they are spread apart), every second one in the ring between 60 and 80 m, still dense there. Along the seam the fine side drops its odd
   // vertices onto the even ones, so both sides share the same edge and no crack can open.
-  const TER_FINE = MOBILE ? 999 : 96;         // quads from the centre; same as TER_FINE in the shader
+  const TER_FINE = MOBILE ? 999 : 96;          // quads from the centre where that ring starts
   const chunkFirst = new Uint32Array(TCHN * TCHN + 1);
   const terrainIB = (() => {
     const W = TER_N + 1, H = TER_N / 2;
     const ib = new Uint32Array(TER_N * TER_N * 6);
     let k = 0;
+    const ring = (cx, cz) => Math.max(Math.abs((cx + 0.5) * TCH - H), Math.abs((cz + 0.5) * TCH - H));
     const fine = (cx, cz) => cx >= 0 && cz >= 0 && cx < TCHN && cz < TCHN
-      && Math.max(Math.abs((cx + 0.5) * TCH - H), Math.abs((cz + 0.5) * TCH - H)) < TER_FINE;
+      && !(ring(cx, cz) > TER_FINE && ring(cx, cz) < TER_FINE + TCH);
     for (let cz = 0; cz < TCHN; cz++) for (let cx = 0; cx < TCHN; cx++) {
       chunkFirst[cz * TCHN + cx] = k;
       const f = fine(cx, cz), st = f || MOBILE ? 1 : 2;
@@ -448,10 +446,11 @@
     if (runStart >= 0) terrainRuns.push([chunkFirst[runStart], chunkFirst[TCHN * TCHN] - chunkFirst[runStart]]);
   }
   const FAR_N = 1024, FAR_EXT = 6400;
-  const HDR = 4;
+  const HDR = 8;
+  const MID_N = 512, MID_EXT = 640;           // 1.25 m
   const NEAR_TEXEL = HM_EXT / HM_N;           // 0.3125 m
   const FAR_TEXEL = FAR_EXT / FAR_N;          // 6.25 m
-  const terrain = { near: [0, 0], far: [0, 0] };
+  const terrain = { near: [0, 0], far: [0, 0], mid: [0, 0] };
 
   const heightBuf = device.createBuffer({
     size: HM_N * HM_N * 4,
@@ -462,16 +461,18 @@
     usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
   });
   const WOFF = HDR + HM_N * HM_N + FAR_N * FAR_N;   // water level layer (fine grid)
+  const MOFF = WOFF + 2 * HM_N * HM_N;              // mid grid
   const baseBuf = device.createBuffer({
-    size: (WOFF + HM_N * HM_N) * 4,
+    size: (MOFF + MID_N * MID_N) * 4,                // twice: with and without what the tires did to it
     usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,
   });
 
   const bakeModule = mod(S.bake, 'bake');
   const bakeNearPipeline = device.createComputePipeline({ layout: 'auto', compute: { module: bakeModule, entryPoint: 'bakeNear' } });
+  const bakeMidPipeline = device.createComputePipeline({ layout: 'auto', compute: { module: bakeModule, entryPoint: 'bakeMid' } });
   const bakeFarPipeline = device.createComputePipeline({ layout: 'auto', compute: { module: bakeModule, entryPoint: 'bakeFar' } });
   const bakeBG = (pl) => device.createBindGroup({ layout: pl.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: baseBuf } }] });
-  const bakeNearBG = bakeBG(bakeNearPipeline), bakeFarBG = bakeBG(bakeFarPipeline);
+  const bakeNearBG = bakeBG(bakeNearPipeline), bakeFarBG = bakeBG(bakeFarPipeline), bakeMidBG = bakeBG(bakeMidPipeline);
 
   const shiftU = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   const shiftHPipeline = device.createComputePipeline({ layout: 'auto', compute: { module: mod(S.shiftH, 'shiftH'), entryPoint: 'main' } });
@@ -489,6 +490,7 @@
     base: new Float32Array(HM_N * HM_N), baseC: [0, 0],
     crater: new Float32Array(HM_N * HM_N), craterC: [0, 0],
     far: new Float32Array(FAR_N * FAR_N), farC: [0, 0],
+    mid: new Float32Array(MID_N * MID_N), midC: [0, 0],
     water: new Float32Array(HM_N * HM_N).fill(-1e4),
   };
   function readback(buffer, offset, size, onData) {
@@ -515,6 +517,7 @@
     if (Math.abs(x - cpu.baseC[0]) < lim && Math.abs(z - cpu.baseC[1]) < lim) {
       return sampleCpu(cpu.base, HM_N, HM_EXT, cpu.baseC, x, z) + sampleCpu(cpu.crater, HM_N, HM_EXT, cpu.craterC, x, z);
     }
+    if (Math.max(Math.abs(x - cpu.midC[0]), Math.abs(z - cpu.midC[1])) < MID_EXT / 2 - 20) return sampleCpu(cpu.mid, MID_N, MID_EXT, cpu.midC, x, z);
     return sampleCpu(cpu.far, FAR_N, FAR_EXT, cpu.farC, x, z);
   }
 
@@ -574,7 +577,8 @@
     const nearSnap = NEAR_TEXEL * 32, farSnap = FAR_TEXEL * 64;
     const moveNear = force || Math.max(Math.abs(fx - terrain.near[0]), Math.abs(fz - terrain.near[1])) > slack;
     const moveFar = force || Math.max(Math.abs(fx - terrain.far[0]), Math.abs(fz - terrain.far[1])) > 700;
-    if (!moveNear && !moveFar) return;
+    const moveMid = force || Math.max(Math.abs(fx - terrain.mid[0]), Math.abs(fz - terrain.mid[1])) > 60;
+    if (!moveNear && !moveFar && !moveMid) return;
 
     const enc = device.createCommandEncoder();
     if (moveNear) {
@@ -590,9 +594,11 @@
       terrain.near = nc;
     }
     if (moveFar) terrain.far = [Math.round(fx / farSnap) * farSnap, Math.round(fz / farSnap) * farSnap];
-    device.queue.writeBuffer(baseBuf, 0, new Float32Array([...terrain.near, ...terrain.far]));
+    if (moveMid) terrain.mid = [Math.round(fx / 40) * 40, Math.round(fz / 40) * 40];     // (a whole number of its cells: the same spots are sampled again)
+    device.queue.writeBuffer(baseBuf, 0, new Float32Array([...terrain.near, ...terrain.far, ...terrain.mid]));
     const cp = enc.beginComputePass();
     if (moveNear) { cp.setPipeline(bakeNearPipeline); cp.setBindGroup(0, bakeNearBG); cp.dispatchWorkgroups(HM_N / 16, HM_N / 16); }
+    if (moveMid) { cp.setPipeline(bakeMidPipeline); cp.setBindGroup(0, bakeMidBG); cp.dispatchWorkgroups(MID_N / 16, MID_N / 16); }
     if (moveFar) { cp.setPipeline(bakeFarPipeline); cp.setBindGroup(0, bakeFarBG); cp.dispatchWorkgroups(FAR_N / 16, FAR_N / 16); }
     cp.end();
     device.queue.submit([enc.finish()]);
@@ -603,6 +609,10 @@
       jobs.push(readback(baseBuf, HDR * 4, HM_N * HM_N * 4, (d) => { cpu.base.set(d); cpu.baseC = c; }));
       jobs.push(readback(baseBuf, WOFF * 4, HM_N * HM_N * 4, (d) => { cpu.water.set(d); reapplyWaterStamps(); }));
       jobs.push(readback(heightBuf, 0, HM_N * HM_N * 4, (d) => { cpu.crater.set(d); cpu.craterC = c; }));
+    }
+    if (moveMid) {
+      const c = terrain.mid.slice();
+      jobs.push(readback(baseBuf, MOFF * 4, MID_N * MID_N * 4, (d) => { cpu.mid.set(d); cpu.midC = c; }));
     }
     if (moveFar) {
       const c = terrain.far.slice();
@@ -2058,16 +2068,104 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
   function addCrater(x, z, radius, depth, height, angle, edge = {}) {
     const slope = 1.7 * height / Math.tan(angle * Math.PI / 180);   // the outer slope is a power curve of exponent 1.7
     craters.push({ x, z, radius, height, bowl: depth / height, slope,
-      twist: (edge.twist || 0) / height, curl: (edge.curl || 0) / height, dir: edge.dir || [0, 1] });
+      twist: (edge.twist || 0) / height, curl: (edge.curl || 0) / height, dir: edge.dir || [0, 1], now: !!edge.now,
+      soft: game && game.inDunes(x, z) ? (edge.now ? 0.3 : 1.2) : 0 });       // (a jump crater keeps most of its lip)
+  }
+  // Only the detailed ground around the car (HM_EXT wide) can be dug. A crater that isn't entirely on it waits: it is
+  // carved once the car gets closer. The detailed ground is moved a little towards it to reach it as early as possible.
+  const fits = (c, center) => Math.max(Math.abs(c.x - center[0]), Math.abs(c.z - center[1])) + c.radius + c.slope < HM_EXT / 2;
+  const diggable = (c) => c.now || c.age > 0 || fits(c, terrain.near);
+  function reachCraters(fx, fz) {
+    for (let k = craters.length - 1; k >= 0; k--) if (Math.hypot(craters[k].x - fx, craters[k].z - fz) > 500) craters.splice(k, 1);
+    if (craters.some((c) => c.age > 0)) return;
+    const snap = NEAR_TEXEL * 32, near = (v, f) => Math.round((f + clamp(v - f, -22, 22)) / snap) * snap;   // stays within the 28 m slack
+    const c = craters.find((c) => !diggable(c) && fits(c, [near(c.x, fx), near(c.z, fz)]));
+    if (c) recenterTerrain(near(c.x, fx), near(c.z, fz), false, 1);
   }
   // Even a small blast leaves a proper hole (m); the few extra percent keep the smallest ones from looking identical
-  const CRATER_MIN = { radius: 3.5, depth: 1.1, rim: 0.5 };
+  const CRATER_MIN = { radius: 4.5, depth: 1.8, rim: 0.7 };
   const atLeast = (min, v) => Math.max(v, min * rand(1, 1.25));
   let shakeAmp = 0;
 
+  // What changes from one explosion to the next of the same kind, on top of the small variations all of them get.
+  // P: this blast's own copy of its preset, s: its size. Returns the other blasts it sets off, if any:
+  // { t: delay (s), x, z: offset (m), power: share of this one's, type, over: preset values to replace }
+  const chance = (p) => Math.random() < p;
+  const pick = (a) => a[Math.floor(Math.random() * a.length)];
+  const some = (a, b) => Math.floor(rand(a, b + 1));       // whole number from a to b
+  const VARY = {
+    // low and wide, or tall; now and then a second ball bursts out of the first
+    fireball(P, s) {
+      if (chance(0.5)) { P.stretch *= rand(0.6, 0.85); P.radius *= rand(1, 1.25); } else { P.stretch *= rand(1.2, 1.9); P.radius *= rand(0.75, 1); }
+      P.fuel *= rand(0.7, 1.5);
+      if (chance(0.3)) return [{ t: rand(0.25, 0.7), x: rand(-6, 6) * s, z: rand(-6, 6) * s, power: rand(0.3, 0.7), type: 'fireball' }];
+    },
+    // from a clean flash to a wall of earth; sometimes a double hit
+    highExplosive(P, s) {
+      const earth = Math.random();
+      P.dirt += 1.8 * earth * earth; P.stretch *= rand(0.8, 1.7); P.heat *= rand(0.7, 1.2); P.ring = rand(0.6, 2);
+      P.crater = [P.crater[0] * rand(0.8, 1.2), P.crater[1] * rand(0.7, 1.4)];
+      if (chance(0.3)) { const a = rand(0, 6.28), d = rand(6, 11) * s; return [{ t: rand(0.12, 0.45), x: Math.cos(a) * d, z: Math.sin(a) * d, power: rand(0.4, 0.9), type: 'highExplosive' }]; }
+    },
+    // flat rolling sheet of fire, or a dome; often lit in two stages
+    thermobaric(P, s) {
+      P.stretch *= rand(0.55, 1.3); P.ring = rand(0.8, 2.6); P.heat *= rand(0.85, 1.25); P.radius *= rand(0.8, 1.15);
+      if (chance(0.4)) return [{ t: rand(0.3, 0.6), x: rand(-5, 5) * s, z: rand(-5, 5) * s, power: rand(0.25, 0.5), type: 'fireball', over: { air: rand(2, 7) } }];
+    },
+    // one to three bursts at different heights
+    airburst(P, s) {
+      P.air = rand(8, 19); P.radius *= rand(0.75, 1.2);
+      return Array.from({ length: pick([0, 0, 1, 2]) }, (_, i) => ({ t: (i + 1) * rand(0.25, 0.5), x: rand(-13, 13) * s, z: rand(-13, 13) * s, power: rand(0.3, 0.7), type: 'airburst', over: { air: rand(7, 22) } }));
+    },
+    // three to five blasts of different kinds: in a ring, in a row or scattered
+    cluster(P, s) {
+      const n = some(2, 4), shape = some(0, 2), a0 = rand(0, 6.28), gap = rand(0.18, 0.5);
+      const kinds = ['highExplosive', 'fireball', 'airburst', 'shockwave', 'fireColumn', 'thermobaric', 'napalmBlob'].sort(() => Math.random() - 0.5);
+      return Array.from({ length: n }, (_, i) => {
+        const a = shape === 0 ? a0 + i / n * 6.28 + rand(-0.4, 0.4) : shape === 1 ? a0 + (i % 2) * Math.PI : rand(0, 6.28);
+        const d = (shape === 1 ? (1 + (i >> 1)) * rand(9, 11) : rand(10, 17)) * s, type = kinds[i];
+        return { t: (i + rand(0.6, 1.2)) * gap, x: Math.cos(a) * d, z: Math.sin(a) * d, power: rand(0.25, 0.6) * (type === 'thermobaric' ? 0.5 : 1), type };
+      });
+    },
+    // a splash of two to five burning patches, straight or curving, running fast or slowly
+    napalm(P, s) {
+      const n = some(1, 4), step = rand(7, 30 / Math.max(3, n)) * s, speed = rand(0.15, 0.5), bend = rand(-0.5, 0.5), out = [];
+      let a = rand(0, 6.28), x = 0, z = 0;
+      for (let i = 1; i <= n; i++) { x += Math.cos(a) * step; z += Math.sin(a) * step; a += bend; out.push({ t: i * speed, x, z, power: rand(0.35, 0.9), type: 'napalmBlob' }); }
+      return out;
+    },
+    napalmBlob(P) { P.stretch *= rand(0.6, 1.5); P.radius *= rand(0.8, 1.25); },
+    // thin or stocky stem, more or less earth in it, cap that follows sooner or later
+    mushroom(P) { P.stretch *= rand(0.8, 1.7); P.radius *= rand(0.75, 1.05); P.dirt += rand(0, 0.8); P.liftT = rand(0.2, 0.7); P.cap = rand(0.55, 1.05); P.ring = rand(0.8, 2.4); },
+    // one to three jets, from a stocky flame to a thin needle
+    fireColumn(P, s) {
+      P.stretch *= rand(0.6, 1.3); P.radius *= rand(0.7, 1.3);
+      const a = rand(0, 6.28), gap = rand(7, 11) * s, t = rand(0.1, 0.6);
+      return Array.from({ length: pick([0, 0, 0, 1, 2]) }, (_, i) => ({ t: (i + 1) * t, x: Math.cos(a) * gap * (i ? -1 : 1), z: Math.sin(a) * gap * (i ? -1 : 1), power: rand(0.3, 0.8), type: 'fireColumn' }));
+    },
+    // two to six tanks cooking off, close together or far apart
+    fuelDepot(P) { P.secondaries = some(2, 6); P.spread = rand(0.6, 1.5); P.tankT = rand(0.15, 0.45); P.stretch *= rand(0.7, 1.4); },
+    // three to five shells of mixed kinds walking away from the viewer, in a line or zigzagging
+    barrage(P, s, away) {
+      const n = some(2, 4), a = away + rand(-1, 1), step = rand(8, 32 / n) * s, pace = rand(0.25, 0.6), zig = chance(0.5) ? rand(3, 6) * s : 0;
+      return Array.from({ length: n }, (_, i) => { const k = (i + 1) * step, w = i % 2 ? zig : -zig;
+        return { t: (i + 1) * pace + rand(-0.06, 0.06), x: Math.cos(a) * k - Math.sin(a) * w, z: Math.sin(a) * k + Math.cos(a) * w, power: rand(0.35, 1.1), type: pick(['highExplosive', 'highExplosive', 'fireball', 'shockwave']) }; });
+    },
+    // thin fast ring or thick dusty one; sometimes a second wave chases the first
+    shockwave(P) {
+      P.ring = rand(2, 5); P.dirt = rand(0.1, 1.8); P.blast *= rand(0.8, 1.3); P.heat *= rand(0.7, 1.7); P.fuel *= rand(0.5, 2.5);
+      if (chance(0.35)) return [{ t: rand(0.35, 0.7), x: 0, z: 0, power: rand(0.4, 0.8), type: 'shockwave' }];
+    },
+    // a string of small pops going off all over the sky, like fireworks
+    emberBurst(P, s) {
+      P.air = rand(10, 22); P.radius *= rand(0.7, 1.1); P.heat *= rand(1, 1.3);
+      const gap = rand(0.1, 0.3);
+      return Array.from({ length: some(2, 4) }, (_, i) => ({ t: (i + 1) * gap, x: rand(-14, 14) * s, z: rand(-14, 14) * s, power: rand(0.3, 0.9), type: 'emberBurst', over: { air: rand(8, 26), crater: [0, 0] } }));
+    },
+  };
   function schedule(delay, fn) { events.push({ t: simTime + delay, fn }); }
 
-  function detonate(x, z, power = settings.power, presetName = settings.preset, exact = false) {
+  function detonate(x, z, power = settings.power, presetName = settings.preset, exact = false, over = null) {   // over: set off by another blast, with these values
     const base = PRESETS[presetName];
     // every shot is a little different: size, fuel, soot, punch
     const smoky = Math.pow(Math.random(), 1.3);      // 0 clean .. 1 very smoky: every blast is different
@@ -2078,6 +2176,9 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
     });
     const q = QUALITY[settings.quality].count;
     const s = Math.cbrt(power);          // linear scale ~ cube root of energy
+    const more = (VARY[presetName] && VARY[presetName](P, s, Math.atan2(z - camPos[2], x - camPos[0]))) || [];
+    if (over) Object.assign(P, over);
+    else for (const m of more) schedule(m.t, () => detonate(x + m.x, z + m.z, power * m.power, m.type, exact, m.over || {}));
     const radius = P.radius * s;
     const lim = DOMAIN.width / 2 - radius * 1.8 - 2;
     if (!exact) {
@@ -2094,8 +2195,8 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
       heat: P.heat, dirt: P.dirt, stretch: P.stretch, ring: P.ring ?? 1 });
     if (P.secondaries) {
       for (let i = 0; i < P.secondaries; i++) {
-        const a = rand(0, Math.PI * 2), r = rand(3, 9) * s;
-        schedule(rand(0.5, 2.6) + i * 0.35, () => {
+        const a = rand(0, Math.PI * 2), r = rand(3, 9) * s * (P.spread || 1);
+        schedule(rand(0.4, 2) + i * (P.tankT || 0.35), () => {
           const sx = x + Math.cos(a) * r, sz = z + Math.sin(a) * r, sg = cpuHeightAt(sx, sz), sr = radius * rand(0.45, 0.75);
           emitters.push({ x: sx, y: sg + sr * rand(0.6, 2.2), z: sz, radius: sr, age: 0, fuel: P.fuel * 1.1, soot: P.soot * 1.3, blast: 8, heat: 1.1, stretch: rand(1, 1.8) });
           while (emitters.length > 8) emitters.shift();
@@ -2103,12 +2204,6 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
           addLight({ x: sx, y: sg + sr, z: sz, i0: 300 * power, cool: 0.4, rise: 4, maxRise: 10 });
           boom(0.02, power * 0.4, Math.hypot(camPos[0] - sx, camPos[2] - sz), sx, sz);
         });
-      }
-    }
-    if (P.walk) {
-      const a = Math.atan2(z - camPos[2], x - camPos[0]) + rand(-1.2, 1.2), step = rand(12, 16) * s;   // walks away from the viewer
-      for (let i = 1; i <= P.walk; i++) {
-        schedule(i * rand(0.45, 0.6), () => detonate(x + Math.cos(a) * i * step + rand(-2, 2), z + Math.sin(a) * i * step + rand(-2, 2), power * rand(0.6, 1.1), 'highExplosive', exact));
       }
     }
     if (P.embers) {
@@ -2125,24 +2220,10 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
     }
     if (P.lift) {
       // a second, delayed hot core feeding the stem and cap of a mushroom cloud
-      schedule(0.35, () => {
-        emitters.push({ x: cx, y: cy + radius * 0.9, z: cz, radius: radius * 0.8, age: 0, fuel: P.fuel * 0.8, soot: P.soot, blast: P.blast * 0.3 });
+      schedule(P.liftT || 0.35, () => {
+        emitters.push({ x: cx, y: cy + radius * 0.9, z: cz, radius: radius * (P.cap || 0.8), age: 0, fuel: P.fuel * 0.8, soot: P.soot, blast: P.blast * 0.3 });
         while (emitters.length > 8) emitters.shift();
       });
-    }
-    if (P.cluster) {
-      // two more blasts on opposite sides, well apart (three in all)
-      for (let i = 0; i < P.cluster; i++) {
-        const a = (i / P.cluster) * Math.PI * 2 + rand(-0.4, 0.4), r = rand(12, 17) * s;
-        schedule((i + 1) * 0.45, () => detonate(x + Math.cos(a) * r, z + Math.sin(a) * r, power * 0.4, 'highExplosive', exact));
-      }
-    }
-    if (P.line) {
-      // fuel splash: a chain of burning blobs running away from the camera's side
-      const a = rand(0, Math.PI * 2);
-      for (let i = 1; i <= P.line; i++) {
-        schedule(i * 0.4, () => detonate(x + Math.cos(a) * i * 11 * s, z + Math.sin(a) * i * 11 * s, power * 0.6, 'napalmBlob', exact));
-      }
     }
     while (emitters.length > 8) emitters.shift();
 
@@ -2184,8 +2265,7 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
     for (let i = 0; i < nDebris; i++) {
       const d = randomDir();
       d[1] = Math.abs(d[1]) * 0.8 + 0.2;
-      if (P.debrisUp) { d[0] *= 0.35; d[2] *= 0.35; d[1] = 1; }
-      const sp = rand(8, 30) * Math.sqrt(s) * (P.debrisUp ? 1.3 : 1);
+      const sp = rand(8, 30) * Math.sqrt(s);
       addB(cx, (P.air ? cy : gy + 0.3 * radius), cz, d[0] * sp, d[1] * sp, d[2] * sp,
         rand(5, 9), 0, KIND.debris, rand(0.08, 0.3) * Math.sqrt(s), rand(0.2, 0.8), 0.12, 0, 0.05, 0);
     }
@@ -2531,11 +2611,11 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
     craterU.fill(0);
     let nc = 0;
     if (dt > 0) {
-      for (const c of craters.slice(0, 8)) {
+      for (const c of craters.filter(diggable).slice(0, 8)) {
         c.age = Math.min(1, (c.age || 0) + stepC / FORM);
         craterU.set([c.x, c.z, c.radius, c.height * (1 - Math.pow(1 - c.age, 2.5))], 4 + nc * 4);
         craterU.set([c.bowl, c.slope, c.twist, c.curl], 36 + nc * 4);
-        craterU.set(c.dir, 68 + nc * 4);
+        craterU.set([c.dir[0], c.dir[1], c.soft], 68 + nc * 4);
         nc++;
       }
       for (let k = craters.length - 1; k >= 0; k--) if (craters[k].age >= 1) craters.splice(k, 1);
@@ -3187,7 +3267,7 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
     else if (k === 'm') setSound(!settings.sound);
     else if (k === 'h') panel.classList.toggle('hidden');
     else if (k >= '0' && k <= '9' && k.length === 1) {
-      settings.preset = ['emberBurst', 'fireball', 'highExplosive', 'thermobaric', 'airburst', 'cluster', 'napalm', 'mushroom', 'dirtGeyser', 'fireColumn'][+k];
+      settings.preset = ['emberBurst', 'fireball', 'highExplosive', 'thermobaric', 'airburst', 'cluster', 'napalm', 'mushroom', 'fuelDepot', 'fireColumn'][+k];
       presetSel.value = settings.preset;
     }
   });
@@ -3428,6 +3508,7 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
     // Unbounded world: terrain grids, smoke volume and terrain mesh follow the player
     const f = game.focus();
     recenterTerrain(f[0], f[1]);
+    reachCraters(f[0], f[1]);
     recenterTracks(f[0], f[1]);
     recenterWaves(f[0], f[1]);
     const ff = game.fluidFocus ? game.fluidFocus() : f;
@@ -3462,11 +3543,12 @@ fn lin(d: f32) -> f32 { return 1.0 / max(1.0 - d, 1e-6); }
   Object.assign(api, {
     device, canvasFormat,
     detonate: (x, z, power, preset, exact) => detonate(x, z, power, preset, exact),
+    waitingCraters: () => craters.length,   // for tests
     // (cx, cz): a point between the car and the crater. The editable ground is moved there first if
     // needed, so that a distant crater can't fall partly outside it.
     addJumpCrater: (x, z, radius, depth, height, angle, cx, cz, edge) => {
       recenterTerrain(cx, cz, false, 8);
-      addCrater(x, z, radius, depth, height, angle, edge);
+      addCrater(x, z, radius, depth, height, angle, { ...edge, now: true });
     },
     clearScene,
     heightAt: cpuHeightAt,

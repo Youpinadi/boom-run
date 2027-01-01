@@ -17,7 +17,7 @@ function updatePads() {
   const k0 = Math.round(pz / SP);
   for (let k = k0 - 5; k <= k0 + 5; k++) {
     const r = rampInfo(k);
-    if (!r) continue;
+    if (!r || r.dune) continue;
     const x1 = r.ox - r.dx * PAD_NEAR, z1 = r.oz - r.dz * PAD_NEAR;
     put('n' + k, x1, z1, r.dx, r.dz, false);
     // in the lane on the ramp's side of the road
@@ -29,7 +29,7 @@ function updatePads() {
   const cx = Math.round(px / 80), cz = Math.round(pz / 80);
   for (let j = -2; j <= 2; j++) for (let i = -2; i <= 2; i++) {
     const r = openRamp(cx + i, cz + j);
-    if (r) put('o' + (cx + i) + ',' + (cz + j), r.ox - r.dx * PAD_NEAR, r.oz - r.dz * PAD_NEAR, r.dx, r.dz, false);
+    if (r && !r.dune) put('o' + (cx + i) + ',' + (cz + j), r.ox - r.dx * PAD_NEAR, r.oz - r.dz * PAD_NEAR, r.dx, r.dz, false);
   }
   pads = out.sort((a, b) => a.d - b.d).slice(0, 20);
   const u = new Float32Array(80).fill(1e6);

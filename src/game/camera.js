@@ -7,7 +7,7 @@ import { touch } from './input.js';
 import { flightLeft } from './air.js';
 import { pets } from './animals.js';
 
-export function startPetCine(p, bx, bz) {
+export function startPetCine(p, bx, bz, prev) {   // prev = the replay whose angle is being changed
   // film from the side of its flight, a little behind the blast, with a clear line of sight
   const v = Math.hypot(p.vel[0], p.vel[2]) > 0.5 ? norm([p.vel[0], 0, p.vel[2]]) : norm([p.pos[0] - bx, 0, p.pos[2] - bz]);
   const side = [v[2], 0, -v[0]];
@@ -19,10 +19,10 @@ export function startPetCine(p, bx, bz) {
     const e = [ex, Math.max(api.heightAt(ex, ez) + 1.2, p.pos[1]) + lift, ez];
     let ok = true;
     for (let i = 1; i < 12 && ok; i++) { const q = add(e, scale(sub(mid, e), i / 12)); if (api.heightAt(q[0], q[2]) > q[1] - 0.3) ok = false; }
-    if (ok) eye = e;
+    if (ok && !(prev && len(sub(e, prev.eye)) < 9)) eye = e;
   }
   if (!eye) return;
-  cine = { t: 0, eye, target: p.pos.slice(), landed: -1, focus: [(bx + p.pos[0]) / 2, (bz + p.pos[2]) / 2], pet: p };
+  cine = { t: prev ? prev.t : 0, eye, bx, bz, target: p.pos.slice(), landed: -1, focus: [(bx + p.pos[0]) / 2, (bz + p.pos[2]) / 2], pet: p };
   bars.classList.add('on');
   hudEl.style.opacity = '0';
 }
@@ -54,7 +54,7 @@ function followEye(dir, s, t) {
   e[1] = Math.max(e[1], api.heightAt(e[0], e[2]) + 0.9);
   return e;
 }
-function startCine() {
+function startCine(prev) {   // prev = the replay whose angle is being changed: same blast, another camera
   const { tRem, apexT } = predictAir();
   const vh = [car.vel[0], 0, car.vel[2]];
   const sp = len(vh) || 1;
@@ -68,7 +68,7 @@ function startCine() {
   let blast = null;
   const boom = (state.recentBooms || []).filter((b) => state.t - b.t < 4)
     .sort((a, b) => Math.hypot(a.x - mid[0], a.z - mid[2]) - Math.hypot(b.x - mid[0], b.z - mid[2]))[0];
-  if (boom && Math.hypot(boom.x - mid[0], boom.z - mid[2]) < 80) {
+  if (prev) { s = Math.random() < 0.5 ? 1 : -1; blast = prev.blast; } else if (boom && Math.hypot(boom.x - mid[0], boom.z - mid[2]) < 80) {
     s = ((boom.x - mid[0]) * side[0] + (boom.z - mid[2]) * side[2]) > 0 ? -1 : 1;
     blast = [boom.x, boom.z];
   } else {
@@ -120,12 +120,13 @@ function startCine() {
     }
   }
   if (!eye) { shot = 'follow'; eye = followEye(dir, s, 0); }   // no clear spot to film from: ride along behind the car
+  if (prev && shot === prev.shot) { shot = 'follow'; s = -prev.s; eye = followEye(dir, s, prev.t); }   // never the same angle again
   lastShot = shot;
   // the smoke volume stays put during the replay, between the flight and the blast, so the explosion
   // isn't cut off by the volume sliding along with the car
   const landAt = add(car.pos, scale(vh, tRem));
-  const focus = blast ? [(blast[0] * 2 + mid[0] + landAt[0]) / 4, (blast[1] * 2 + mid[2] + landAt[2]) / 4] : [mid[0], mid[2]];
-  cine = { t: 0, eye, target: car.pos.slice(), landed: -1, focus, shot, dir, s };
+  const focus = prev ? prev.focus : blast ? [(blast[0] * 2 + mid[0] + landAt[0]) / 4, (blast[1] * 2 + mid[2] + landAt[2]) / 4] : [mid[0], mid[2]];
+  cine = { t: prev ? prev.t : 0, eye, target: car.pos.slice(), landed: -1, focus, shot, dir, s, blast, manual: !!prev && prev.manual };
   bars.classList.add('on');
   hudEl.style.opacity = '0';
 }
@@ -166,6 +167,20 @@ function updateGroundShot() {
   const d = sub(car.pos, cine.eye), away = d[0] * cine.dir[0] + d[2] * cine.dir[2];   // > 0 once the car has gone by
   if (cine.t > 4 || (FIXED[cine.shot] && away > 16) || (cine.t > 0.4 && !seen(cine.eye))) startGroundShot();
 }
+// Enter pressed again during a slow motion: cut to another angle
+function nextAngle() {
+  state.cineReq = undefined;
+  if (cine.ground) startGroundShot();
+  else if (cine.landed >= 0) return;
+  else if (cine.pet) startPetCine(cine.pet, cine.bx, cine.bz, cine);
+  else if (car.air) startCine(cine);
+}
+// A held slow motion ends when Enter is let go, but not at once: that leaves time to press it again
+const RELEASE_T = 0.25;
+function letGo(realDt) {
+  cine.up = keys.enter || touch.hand ? 0 : (cine.up || 0) + realDt;
+  return cine.up > RELEASE_T;
+}
 function updateCine(realDt) {
   cineCooldown = Math.max(0, cineCooldown - realDt);
   if (fluidHold && (fluidHold.t -= realDt) <= 0) fluidHold = null;
@@ -173,13 +188,13 @@ function updateCine(realDt) {
   // Slow motion on demand: Enter (or the DRIFT button on phones) pressed while airborne. A press just
   // before takeoff (within 0.25 s) still counts, so tapping it on the lip works too.
   if (state.cineReq !== undefined && state.t - state.cineReq > 0.25) state.cineReq = undefined;
-  if (!cine) state.cineRelease = false;
   // (also when Enter was already held on the ground: the jump then gets its own shot)
   if ((!cine || cine.ground) && (state.cineReq !== undefined || (cine && cine.ground)) && car.air && !car.air.filmed && state.mode === 'playing' && car.air.t > 0.05 && (keys.enter || touch.hand)) {
     const { tRem } = predictAir();
     state.cineReq = undefined;
     if (tRem > 0.35) { car.air.filmed = true; startCine(); if (cine && !cine.ground) cine.manual = true; }
   }
+  if (cine && state.cineReq !== undefined) nextAngle();
   // Big jumps start one on their own, once per jump. Jumps off a missile's crater always do, unless they are tiny
   const crater = !!(state.jump && state.jump.fired);
   if (!cine && car.air && !car.air.autoCine && state.mode === 'playing' && (crater || cineCooldown <= 0) && !keys.enter && car.air.t > 0.12 && car.air.t < 0.6) {
@@ -187,7 +202,7 @@ function updateCine(realDt) {
   }
   if (cine && cine.ground) {
     cine.t += realDt;
-    if (!keys.enter || state.mode !== 'playing') {
+    if (letGo(realDt) || state.mode !== 'playing') {
       cine = null; car.camEye = null;                    // cut straight back to the chase cam
       hudEl.style.opacity = '';
     } else updateGroundShot();
@@ -197,9 +212,8 @@ function updateCine(realDt) {
       const p = cine.pet;
       if (cine.landed < 0 && cine.t > 0.3 && (p.bounces >= 1 || p.mode !== 'tumble')) cine.landed = cine.t;
     } else if (!car.air && cine.landed < 0) cine.landed = cine.t;
-    // Replay started with Enter: letting go mid-air ends it straight away (automatic ones play through)
-    const released = state.cineRelease && cine.manual && cine.landed < 0;
-    state.cineRelease = false;
+    // Replay started with Enter: letting go mid-air ends it (automatic ones play through)
+    const released = cine.manual && letGo(realDt) && cine.landed < 0;
     const ending = released || (cine.landed >= 0 && cine.t - cine.landed > (cine.pet ? 0.9 : 0.5)) || cine.t > (cine.pet ? 4.5 : 6) || state.mode !== 'playing'
       || (cine.pet && !pets.includes(cine.pet));
     if (ending) {
@@ -213,7 +227,7 @@ function updateCine(realDt) {
   // Enter held anywhere else (on the ground, or after the replay ended): slow motion with the ground shots.
   // Plain slow motion with the chase camera if there is nowhere to film from
   const holdSlow = !cine && !!keys.enter && state.mode === 'playing';   // a real boolean: toggle(x, undefined) flips every frame
-  if (holdSlow) startGroundShot();
+  if (holdSlow) { startGroundShot(); if (cine) state.cineReq = undefined; }
   if (!cine) bars.classList.toggle('on', holdSlow);
   // slow motion eases in and out
   const want = (cine && cine.landed < 0) || holdSlow ? 0.3 : 1;

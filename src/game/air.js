@@ -1,5 +1,5 @@
 // Flight and trick scoring. Tricks come from the shape of what the car takes off from and from the keys held right at takeoff;
-// in flight the keys only make the car turn a little faster or slower.
+// in flight the keys push the turning both ways, more easily with the movement than against it.
 import { api } from './api.js';
 import { COM_Y } from './config.js';
 import { TAU, add, dot, norm, qRot, scale, sub } from './math.js';
@@ -76,7 +76,7 @@ export function flightLeft(max) {
 }
 // The start of a jump is where the player decides on a trick: down = backflip, left / right = barrel roll to
 // that side. The spin builds up for as long as the key is held during that short window: how long you hold it
-// decides how far the car turns. After that only airTrim below acts. (Up does nothing here: it is the gas pedal.)
+// decides how far the car turns. After that airTrim below takes over. (Up does nothing here: it is the gas pedal.)
 const KICK_T = 0.4, KICK_MAX = 4.6, KICK_MIN_AIR = 0.75;   // window (s), full spin (rad/s), shortest flight that allows it (s)
 export function airKick(h, contacts, fwd) {
   const a = car.air;
@@ -89,25 +89,26 @@ export function airKick(h, contacts, fwd) {
   car.angVel = add(car.angVel, add(scale(qRot(car.q, [1, 0, 0]), -back * w), scale(fwd, side * w)));
 }
 
-// Then, for the rest of the flight, the keys only stretch or hold back the turning that is already there: leaning
-// with a movement makes it faster, leaning against it slows it down. Each one is a factor on the car's own spin,
-// so nothing can start a turn, stop it or reverse it. It stays where you leave it.
-const TRIM_MIN = 0.4, TRIM_MAX = 1.5, TRIM_RATE = 2.2;   // slowest and fastest (x the car's own spin), how quickly it gets there (1/s)
+// Then, for the rest of the flight, the keys push the turning both ways: leaning with the movement speeds it up
+// quickly, leaning against it slows it down, stops it and ends up reversing it, with about a third of the strength.
+const TRIM_WITH = 4, TRIM_AGAINST = 1.5;       // push with / against the current spin (rad/s2)
+const TRIM_BLEND = 0.8, TRIM_TOP = 5;          // spin over which one fades into the other, fastest spin reached by leaning (rad/s)
 export function airTrim(h, contacts, fwd) {
   const a = car.air;
   if (!a || a.t < KICK_T || SIM_AI || contacts || car.grounded || car.dead || a.landing !== undefined || state.mode !== 'playing') return;
   // up is also the gas, usually still held from the run-up: it only counts once let go and pressed again
   const up = down('arrowup', 'w', 'z');
   if (!up) a.gasOff = true;
+  if (a.trim === undefined) a.trim = a.kick || flightLeft(2) > KICK_MIN_AIR - KICK_T;   // not on the small hops of rough ground
+  if (!a.trim) return;
   const lean = touch.pitch || (up && a.gasOff ? 1 : 0) - (down('arrowdown', 's') ? 1 : 0);
   const side = (down('arrowright', 'd') ? 1 : 0) - (down('arrowleft', 'a', 'q') ? 1 : 0) || touch.steer || 0;
-  const trim = a.trim || (a.trim = [1, 1]);
-  for (const [i, input, axis] of [[0, lean, qRot(car.q, [1, 0, 0])], [1, side, fwd]]) {
-    const rate = dot(car.angVel, axis);
-    if (!input || !rate) continue;
-    const k = Math.min(TRIM_MAX, Math.max(TRIM_MIN, trim[i] * Math.exp(input * Math.sign(rate) * TRIM_RATE * h)));
-    car.angVel = add(car.angVel, scale(axis, rate * (k / trim[i] - 1)));
-    trim[i] = k;
+  for (const [input, axis] of [[lean, qRot(car.q, [1, 0, 0])], [side, fwd]]) {
+    if (!input) continue;
+    const dir = Math.sign(input), rate = dot(car.angVel, axis) * dir;   // > 0: already turning that way
+    const ease = Math.min(1, Math.max(0, rate / TRIM_BLEND));
+    const push = (TRIM_AGAINST + (TRIM_WITH - TRIM_AGAINST) * ease) * Math.abs(input) * h;
+    car.angVel = add(car.angVel, scale(axis, dir * Math.min(push, Math.max(0, TRIM_TOP - rate))));
   }
 }
 

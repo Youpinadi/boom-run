@@ -18,13 +18,14 @@ function difficulty() {
 const SHOW_TYPES = [
   ['highExplosive', 0.155, [0.8, 1.3]], ['fireball', 0.135, [0.9, 1.4]], ['thermobaric', 0.07, [0.7, 1.0]],
   ['airburst', 0.07, [0.8, 1.2]], ['cluster', 0.025, [0.8, 1.1]], ['napalm', 0.025, [0.8, 1.2]], ['mushroom', 0.06, [0.6, 0.9]],
-  ['dirtGeyser', 0.135, [0.8, 1.3]], ['fireColumn', 0.08, [0.8, 1.2]], ['fuelDepot', 0.08, [0.7, 1.0]],
+  ['fireColumn', 0.08, [0.8, 1.2]], ['fuelDepot', 0.08, [0.7, 1.0]],
   ['barrage', 0.025, [0.8, 1.1]], ['shockwave', 0.07, [0.8, 1.1]], ['emberBurst', 0.07, [0.8, 1.2]],
 ];
+const SHOW_TOTAL = SHOW_TYPES.reduce((n, t) => n + t[1], 0);   // (the shares above don't have to add up to 1)
 export function sceneryExplosion() {
   let type = SHOW_TYPES[0];
   for (let tries = 0; tries < 4; tries++) {
-    let r = Math.random();
+    let r = Math.random() * SHOW_TOTAL;
     for (const t of SHOW_TYPES) { if ((r -= t[1]) <= 0) { type = t; break; } }
     if (type[0] !== state.lastShow) break;
   }

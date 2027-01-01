@@ -486,6 +486,41 @@ fn varyKit(K0: Kit, a: f32, b: f32) -> Kit {
   return K;
 }
 
+// ---- No built ramps in the sand desert: a crescent dune stands there instead, and launches the car just as well.
+// inDunes: is this spot in it? Mirrored in game/world.js, so it leaves out the finest wobble of biome()'s borders.
+fn inDunes(xz: vec2f) -> bool {
+  let w = xz + TOFF * 0.7 + (vec2f(gnoise(xz * 0.005 + vec2f(3.0, 7.0)), gnoise(xz * 0.005 + vec2f(11.0, 2.0))) - 0.5) * 150.0
+        + (vec2f(gnoise(xz * 0.02 + vec2f(5.0, 1.0)), gnoise(xz * 0.02 + vec2f(2.0, 9.0))) - 0.5) * 30.0;
+  let g = w / BIOME_CELL;
+  let c = vec2i(floor(g));
+  var best = 99.0; var kind = 0;
+  for (var j = -1; j <= 1; j++) {
+    for (var i = -1; i <= 1; i++) {
+      let cc = c + vec2i(i, j);
+      let d = length(g - vec2f(cc) - vec2f(hashI(cc + vec2i(401, 17)), hashI(cc + vec2i(23, 409))));
+      if (d < best) { best = d; kind = fn_biomeType(cc); }
+    }
+  }
+  return kind == 8;
+}
+// d: offset from the dune's middle, hw: half width, a, b: hashes that vary its height and steepness.
+// A long slope that steepens up to a sharp crest, then the slip face. Its ends are lower and run ahead (crescent)
+fn sandKicker(d: vec2f, dir: vec2f, hw: f32, a: f32, b: f32) -> Ramp {
+  var out = Ramp(0.0, 0.0, 0.0, 0.0, 0.0);
+  let v = dot(d, vec2f(dir.y, -dir.x)) / hw;
+  if (abs(v) >= 1.0) { return out; }
+  let H = hw * mix(0.3, 0.4, a);
+  let L = H * 1.7 / mix(0.27, 0.38, b);                // length of the climb, from the slope at the crest
+  let S = H / 0.55;                                    // ...and of the slip face
+  let e = 1.0 - v * v;
+  let hv = H * e * sqrt(e);
+  let u = dot(d, dir) + 0.5 * (L + S) - 0.35 * hw * v * v;
+  if (u <= 0.0) { return out; }
+  if (u < L) { let t = u / L; out.h = hv * t * (0.3 + 0.7 * t); }
+  else { let t = saturate(1.0 - (u - L) / S); out.h = hv * t * mix(1.0, t, 0.35); }
+  return out;
+}
+
 fn bigRamp(xz: vec2f) -> Ramp {
   var out = Ramp(0.0, 0.0, 0.0, 0.0, 0.0);
   let cell = floor(xz / RAMP_CELL + 0.5);
@@ -507,6 +542,7 @@ fn bigRamp(xz: vec2f) -> Ramp {
   if (abs(roadSD(org)) < 42.0) { return out; }
   let u = dot(d, dir);
   let v = dot(d, side);
+  if (inDunes(org)) { return sandKicker(d, dir, 15.0, hashI(ci + vec2i(131, 59)), hashI(ci + vec2i(61, 173))); }
 
   // launch + landing kits, centred on the cell point so they never cross into a neighbour cell
   if (kind == 1 || kind == 2 || kind == 3 || kind == 6) {
@@ -574,6 +610,7 @@ fn smallRamp(xz: vec2f) -> Ramp {
   if (abs(roadSD(org)) < 13.0) { return out; }
   let d = xz - org;
   if (dot(d, d) > 17.0 * 17.0) { return out; }
+  if (inDunes(org)) { return out; }
   let dir = vec2f(sin(ang), cos(ang));
   let u = dot(d, dir) + 6.2;                 // centered on its cell point so it never crosses into a neighbour cell
   let v = dot(d, vec2f(dir.y, -dir.x));
@@ -724,6 +761,8 @@ fn roadsideSlot(xz: vec2f, k: i32) -> Ramp {
     let org = vec2f(roadX(zc), zc) + n * ch.z * (ROAD_HW + CH_W * 0.5 + 5.6) - t * (LT * 0.5);
     let d = xz - org;
     if (dot(d, d) > (LT + 4.0) * (LT + 4.0)) { return out; }
+    let zm = (f32(i32(floor(f32(k) / 3.0)) * 3) + 1.0) * ROADSIDE_SP;
+    if (inDunes(vec2f(roadX(zm), zm))) { return out; }       // (the three go together)
     return tableTop(dot(d, t), dot(d, vec2f(t.y, -t.x)), CH_L, CH_H, CH_W, CH_CV, CH_D, CH_LD);
   }
   if (!kitSlot(k)) { return out; }
@@ -733,6 +772,8 @@ fn roadsideSlot(xz: vec2f, k: i32) -> Ramp {
   let KT = kitLen(K);
   let u = dot(d, F.zw);
   if (u < -4.0 || u > KT + 4.0 || abs(dot(d, vec2f(F.w, -F.z))) > 22.0) { return out; }
+  let mid = F.xy + F.zw * (KT * 0.5);
+  if (inDunes(mid)) { return sandKicker(xz - mid, F.zw, max(K.W, K.LW) * 0.5 + 3.5, hashI(vec2i(k, 6101)), hashI(vec2i(k, 6103))); }
   return jumpKit(u, dot(d, vec2f(F.w, -F.z)), K);
 }
 fn roadsideRamp(xz: vec2f, rsd: f32) -> Ramp {
@@ -747,7 +788,7 @@ fn rampAtR(xz: vec2f, rsd: f32) -> Ramp {   // rsd: roadSD(xz)
   return pick(pick(bigRamp(xz), smallRamp(xz)), roadsideRamp(xz, rsd));
 }
 
-// Sand dunes, blown by a steady wind: a long windward slope, a sharp crest, then a steep slip face at the angle sand
+// Sand dunes, blown by a steady wind: a long windward slope that steepens up to a sharp crest (the takeoff), then a steep slip face at the angle sand
 // holds. Where a dune is low it moves faster, so its ends run ahead and it bends into a crescent
 fn duneField(p: vec2f) -> f32 {
   let s = dot(p, vec2f(0.8, 0.6));
@@ -756,11 +797,11 @@ fn duneField(p: vec2f) -> f32 {
   let u = fract(s / 78.0 + (gnoise(p * 0.008 + vec2f(6.0, 2.0)) - 0.5) * 0.6 + (a - 0.5) * 0.4);
   let x = u / 0.79;
   let y = (1.0 - u) / 0.21;
-  let big = select(pow(max(y, 0.0), 1.2), x * x * (2.0 - x), u < 0.79) * (0.8 + 8.0 * smoothstep(0.2, 0.75, a));
+  let big = select(pow(max(y, 0.0), 1.2), x * x * mix(2.0 - x, 1.0, 0.75), u < 0.79) * (0.8 + 8.0 * smoothstep(0.2, 0.75, a));
   // smaller ones in the hollows
   let v = fract(dot(p, vec2f(0.9, 0.436)) / 23.0 + (gnoise(p * 0.025 + vec2f(3.0, 8.0)) - 0.5) * 0.7);
   let z = v / 0.72;
-  let small = select((1.0 - v) / 0.28, z * z * (2.0 - z), v < 0.72) * 0.95 * smoothstep(0.4, 0.75, gnoise(p * 0.019 + vec2f(17.0, 5.0)))
+  let small = select((1.0 - v) / 0.28, z * z, v < 0.72) * 0.95 * smoothstep(0.4, 0.75, gnoise(p * 0.019 + vec2f(17.0, 5.0)))
             * (1.0 - smoothstep(0.35, 0.6, u)) * smoothstep(0.0, 0.1, u);
   // and a few great ones carrying the others
   let great = gnoise(p * 0.0032 + vec2f(9.0, 14.0));
@@ -892,11 +933,12 @@ fn bakeNearHeight(xz: vec2f) -> vec2f {
   return hw;
 }
 
-// B layout: [nearCenter.xz, farCenter.xz] header, then the near grid, then the far grid.
+// B layout: [nearCenter.xz, farCenter.xz, midCenter.xz, -] header, then the near grid, the far grid, two water layers and the mid grid.
 // The grids (and the crater map H) follow the player, so the world is unbounded.
-const HDR = 4u;
+const HDR = 8u;
 fn nearCenter() -> vec2f { return vec2f(B[0], B[1]); }
 fn farCenter() -> vec2f { return vec2f(B[2], B[3]); }
+fn midCenter() -> vec2f { return vec2f(B[4], B[5]); }
 
 fn hmFetch(ix: i32, iz: i32) -> f32 {
   let x = clamp(ix, 0, i32(HM_N) - 1);
@@ -931,6 +973,18 @@ fn sampleGrid(off: u32, n: u32, ext: f32, xz: vec2f) -> f32 {
   let d = B[off + i1.y * n + i1.x];
   return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }
+// Land without the ramps, past the near grid: 1.25 m grid around the car (dune crests stay sharp), then the 6 m one
+const MID_N = 512u;
+const MID_EXT = 640.0;
+const MOFF = HDR + 3u * HM_N * HM_N + FAR_N * FAR_N;
+fn landAt(xzw: vec2f) -> f32 {
+  let q = abs(xzw - midCenter());
+  let k = smoothstep(MID_EXT * 0.5 - 40.0, MID_EXT * 0.5 - 2.0, max(q.x, q.y));
+  var h = 0.0;
+  if (k < 1.0) { h = sampleGrid(MOFF, MID_N, MID_EXT, xzw - midCenter()) * (1.0 - k); }
+  if (k > 0.0) { h += sampleGrid(HDR + HM_N * HM_N, FAR_N, FAR_EXT, xzw - farCenter()) * k; }
+  return h;
+}
 fn baseHeight(xzw: vec2f) -> f32 {
   let xz = xzw - nearCenter();
   let m = max(abs(xz.x), abs(xz.y));
@@ -940,7 +994,7 @@ fn baseHeight(xzw: vec2f) -> f32 {
   // morph as the grids re-center; past ~700 m they're below a pixel anyway
   var rh = 0.0;
   if (m < 700.0) { rh = rampAt(xzw).h; }
-  let far = sampleGrid(HDR + HM_N * HM_N, FAR_N, FAR_EXT, xzw - farCenter()) + rh;
+  let far = landAt(xzw) + rh;
   if (m >= edge - 1.0) { return far; }
   return mix(sampleGrid(HDR, HM_N, HM_EXT, xz), far, smoothstep(edge - 12.0, edge - 1.0, m));
 }
@@ -951,6 +1005,13 @@ fn waterLevelAt(xzw: vec2f) -> f32 {
   let xz = xzw - nearCenter();
   if (max(abs(xz.x), abs(xz.y)) > HM_EXT * 0.5 - 2.0) { return -1e4; }
   return sampleGrid(WOFF, HM_N, HM_EXT, xz);
+}
+// The same as it was baked, without what the tires did to it
+const WOFF0 = WOFF + HM_N * HM_N;
+fn waterBakedAt(xzw: vec2f) -> f32 {
+  let xz = xzw - nearCenter();
+  if (max(abs(xz.x), abs(xz.y)) > HM_EXT * 0.5 - 2.0) { return -1e4; }
+  return sampleGrid(WOFF0, HM_N, HM_EXT, xz);
 }
 fn terrainNormal(xz: vec2f, e: f32) -> vec3f {
   // 3 taps around the point (triangle), cheaper than 4 central differences and still centered
@@ -973,6 +1034,13 @@ fn bakeNear(@builtin(global_invocation_id) id: vec3u) {
   let hw = bakeNearHeight(xz);
   B[HDR + id.y * HM_N + id.x] = hw.x;
   B[WOFF + id.y * HM_N + id.x] = hw.y;
+  B[WOFF0 + id.y * HM_N + id.x] = hw.y;
+}
+@compute @workgroup_size(16, 16)
+fn bakeMid(@builtin(global_invocation_id) id: vec3u) {
+  if (id.x >= MID_N || id.y >= MID_N) { return; }
+  let xz = midCenter() + ((vec2f(id.xy) + 0.5) / f32(MID_N) - 0.5) * MID_EXT;
+  B[MOFF + id.y * MID_N + id.x] = baseHeightRaw(xz, true);
 }
 @compute @workgroup_size(16, 16)
 fn bakeFar(@builtin(global_invocation_id) id: vec3u) {
@@ -1082,7 +1150,7 @@ struct Craters {
   count: vec4f,
   c: array<vec4f, 8>,   // x, z, radius of the rim's crest, current rim height (grows while forming)
   k: array<vec4f, 8>,   // bowl depth / rim height, width of the outer slope, twist, curl
-  d: array<vec4f, 8>,   // direction the car comes from (that side of the rim is shaped)
+  d: array<vec4f, 8>,   // direction the car comes from (that side of the rim is shaped), how rounded the crest is (sand)
 };
 @group(0) @binding(0) var<uniform> C: Craters;
 @group(0) @binding(1) var<storage, read_write> H: array<f32>;
@@ -1116,7 +1184,15 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     var p = 0.0;
     if (r < cr.z) { let u = r / cr.z; p = -k.x + (1.0 + k.x) * u * u; }
     else { p = pow(saturate(1.0 - (r - cr.z) / k.y), 1.7); }        // steepest at the crest
-    p *= 1.0 + 0.16 * n;
+    let soft = C.d[i].z;
+    if (soft > 0.0) {   // loose sand can't hold an edge: the bowl rolls over into the outer slope
+      let u = r / cr.z;
+      let a = -k.x + (1.0 + k.x) * u * u;
+      let b = pow(max(1.0 - (r - cr.z) / k.y, 0.0), 1.7);
+      let t = max(soft - abs(a - b), 0.0) / soft;
+      p = max(min(a, b) - t * t * soft * 0.25, select(-9.0, 0.0, r > cr.z));
+    }
+    p *= 1.0 + 0.16 * n * (1.0 - min(soft, 1.0));
     // The side facing the car has its own shape. Twisted: one side of the takeoff climbs higher than the
     // other near the crest, which rolls the car. Curled: a lip that steepens at the very end, for height.
     if (k.z != 0.0 || k.w != 0.0) {
@@ -2004,7 +2080,6 @@ fn tirePrints(xz: vec2f, V: vec3f) -> vec4f {
 }
 
 const TER_N = 512u;          // mesh quads per side
-const TER_FINE = 96u;        // within this many quads of the centre (~61 m) every vertex is used, every other one beyond
 const INNER = 0.55;          // fraction of the mesh spent on the detailed central area
 const INNER_HALF = 90.0;     // meters covered by the dense part
 const OUTER_HALF = 2600.0;   // meters to the mesh edge
@@ -2052,19 +2127,35 @@ fn warpSpacing(u: f32) -> f32 {
   // Far out the vertices are metres apart: snap each one to a fixed world grid as coarse as its
   // spacing (power of two), so distant terrain and ramps are always sampled at the same spots
   // instead of swimming as the mesh follows the car
-  let off = max(abs(vec2i(cell) - i32(TER_N / 2u)), vec2i(0));
-  let coarse = select(1.0, 2.0, u32(max(off.x, off.y)) > TER_FINE);
-  let ds = vec2f(warpSpacing(uv.x), warpSpacing(uv.y)) * coarse;
-  let st = exp2(ceil(log2(max(ds, vec2f(1.0)))));
-  xz = select(xz, round(xz / st) * st, ds > vec2f(1.5));
-  var y = heightAt(xz);
-  // ...and blur the ramps to that resolution (a 5-tap box), so a narrow lip can't spike or vanish
+  let ds = vec2f(warpSpacing(uv.x), warpSpacing(uv.y));
   let dm = max(ds.x, ds.y);
-  if (dm > 1.5) {
-    let f = dm * 0.4;
-    let r0 = rampAt(xz).h;
-    let ra = (r0 + rampAt(xz + vec2f(f, 0.0)).h + rampAt(xz - vec2f(f, 0.0)).h + rampAt(xz + vec2f(0.0, f)).h + rampAt(xz - vec2f(0.0, f)).h) * 0.2;
-    y += ra - r0;
+  var y = 0.0;
+  if (dm <= 1.5) { y = heightAt(xz); }
+  else {
+    let lev = log2(max(ds, vec2f(1.0)));
+    let st = exp2(ceil(lev));
+    let snap = ds > vec2f(1.5);
+    let ip = round(xz / st);
+    xz = select(xz, ip * st, snap);
+    // Before the spacing doubles, the points about to go slide onto the line between their neighbours: the
+    // land changes shape gradually instead of jumping from one level of detail to the next
+    let odd = abs(ip - 2.0 * floor(ip * 0.5)) > vec2f(0.5);
+    let m = select(vec2f(0.0), smoothstep(vec2f(0.35), vec2f(1.0), 1.0 - (ceil(lev) - lev)) * 0.5, snap & odd);
+    for (var j = -1; j <= 1; j++) {
+      let wz = select(m.y, 1.0 - 2.0 * m.y, j == 0);
+      if (wz <= 0.0) { continue; }
+      for (var i = -1; i <= 1; i++) {
+        let wx = select(m.x, 1.0 - 2.0 * m.x, i == 0);
+        if (wx <= 0.0) { continue; }
+        y += wx * wz * landAt(xz + vec2f(f32(i), f32(j)) * st);
+      }
+    }
+    // ...and the ramps are blurred to that resolution (a 5-tap box), so a narrow lip can't spike or vanish
+    let q = abs(xz - G.game.zw);
+    if (max(q.x, q.y) < 700.0) {
+      let f = dm * 0.4;
+      y += (rampAt(xz).h + rampAt(xz + vec2f(f, 0.0)).h + rampAt(xz - vec2f(f, 0.0)).h + rampAt(xz + vec2f(0.0, f)).h + rampAt(xz - vec2f(0.0, f)).h) * 0.2;
+    }
   }
   let w = vec3f(xz.x, y, xz.y);
   var o: VO;
@@ -2135,7 +2226,8 @@ fn pebbles(xz: vec2f, cellSize: f32) -> f32 {
   }
 
   // Normal: terrain shape + procedural micro relief (asphalt stays smooth)
-  var N = terrainNormal(xz, max(0.3, dist * 0.009));   // wider taps far out: no sparkle on distant ramps
+  // wider taps far out: no sparkle on distant ramps, and no light finer than the mesh there (dashed dune crests)
+  var N = terrainNormal(xz, max(max(0.3, dist * 0.009), (dist - 73.0) * 0.03));
   let Ng = N;                                          // the ground itself, without the small bumps
   let slope = 1.0 - N.y;
   if (detail > 0.0) {
@@ -2325,6 +2417,7 @@ fn pebbles(xz: vec2f, cellSize: f32) -> f32 {
   // Blasted ground. The wall of a crater crosses the original ground level on its way down, so height
   // alone would leave a ring of untouched soil there: the steepness of the wall fills that in.
   // Outside, the thrown-out earth thins to scattered patches instead of stopping at a line.
+  let sandC = smoothstep(0.12, 0.5, bw.w);       // in the dunes, craters are dug in plain sand
   var blasted = 0.0;
   if (abs(h) > 1e-5) {
     let slope = length(vec2f(craterDelta(xz + vec2f(0.4, 0.0)) - h, craterDelta(xz + vec2f(0.0, 0.4)) - h)) / 0.4;
@@ -2334,7 +2427,8 @@ fn pebbles(xz: vec2f, cellSize: f32) -> f32 {
   }
   if (blasted > 0.0) {   // craters: loose stones and clods
     for (var i = 0; i < 12; i++) { w[i] *= 1.0 - blasted; }
-    w[6] += blasted;
+    w[6] += blasted * (1.0 - sandC);
+    w[11] += blasted * sandC;
   }
   // The two strongest layers, minus the third one's weight so nothing pops where the ranking changes
   var k1 = 0; var k2 = 0; var w1 = -1.0; var w2 = -1.0; var w3 = 0.0;
@@ -2405,13 +2499,14 @@ fn pebbles(xz: vec2f, cellSize: f32) -> f32 {
   if (sandy > 0.02) {
     mt = Mat(mix(mt.c, vec3f(1.0), 0.75 * sandy), mix(mt.h, 0.6, 0.8 * sandy), mt.s * (1.0 - 0.6 * sandy));
     let wind = vec2f(0.8, 0.6);
+    let fresh = sandy * (1.0 - 0.9 * blasted);       // freshly moved sand has no ripples yet
     // ripples a hand wide, wandering and forking, in patches; and broader ones under them
     let along = dot(xz, wind) + (gnoise(xz * 0.22 + vec2f(2.0, 6.0)) - 0.5) * 1.1 + (gnoise(xz * 1.1 + vec2f(8.0, 1.0)) - 0.5) * 0.16;
     let px = max(length(dxW), length(dyW));
     let ph = along * 23.0;
-    let fine = sandy * (0.25 + 0.75 * smoothstep(0.3, 0.6, gnoise(xz * 0.11 + vec2f(5.0, 3.0)))) * (1.0 - smoothstep(0.05, 0.13, px));
+    let fine = fresh * (0.25 + 0.75 * smoothstep(0.3, 0.6, gnoise(xz * 0.11 + vec2f(5.0, 3.0)))) * (1.0 - smoothstep(0.05, 0.13, px));
     let ph2 = (dot(xz, vec2f(0.88, 0.475)) + (gnoise(xz * 0.05 + vec2f(1.0, 9.0)) - 0.5) * 4.0) * 3.1;
-    let broad = sandy * smoothstep(0.35, 0.65, gnoise(xz * 0.06 + vec2f(7.0, 4.0))) * (1.0 - smoothstep(0.3, 0.8, px));
+    let broad = fresh * smoothstep(0.35, 0.65, gnoise(xz * 0.06 + vec2f(7.0, 4.0))) * (1.0 - smoothstep(0.3, 0.8, px));
     sandRelief = -wind * (cos(ph + 0.55 * sin(ph)) * 0.19 * fine + cos(ph2 + 0.5 * sin(ph2)) * 0.045 * broad);
     // coarser, darker grains gather in the hollows
     albedo *= 1.0 - 0.13 * fine * smoothstep(0.1, -0.9, sin(ph));
@@ -2462,7 +2557,7 @@ fn pebbles(xz: vec2f, cellSize: f32) -> f32 {
   }
 
   // Stunt ramps: weathered planks
-  if (ramp.h > 0.005) {
+  if (ramp.h > 0.005 && ramp.mask > 0.0) {      // (the dunes that launch the car have no mask)
     // boards laid across the ramp, following its curves; each course is shifted sideways so none repeat
     let q = 1.0 / MAT_SIZE[8];
     var uv = vec2f(ramp.v, ramp.u) * q;
@@ -2515,13 +2610,17 @@ fn pebbles(xz: vec2f, cellSize: f32) -> f32 {
     // rim: loose lighter ejecta with streaks and clods
     let ej = mix(vec3f(0.15, 0.124, 0.09), vec3f(0.1, 0.08, 0.058), step(0.6, clod)) * (0.8 + 0.4 * gnoise(xz * vec2f(9.0, 2.5)));
     // the ejecta is the local ground turned over: keep part of its colour, darker and damper
-    let cm = mix(mix(ej * photo * 1.15, soil * photo * 0.8, 0.5), dirt * photo * 1.15, inner);
+    var cm = mix(mix(ej * photo * 1.15, soil * photo * 0.8, 0.5), dirt * photo * 1.15, inner);
+    // sand: smooth, a little darker where the damp sand from below shows, barely sooty at the bottom
+    let wet = inner * smoothstep(0.1, 1.2, -h);
+    let sandDug = mix(vec3f(0.45, 0.285, 0.145), vec3f(0.33, 0.195, 0.095), wet) * (0.94 + 0.12 * gnoise(xz * 0.9)) * mix(1.0, 0.8, char * 0.6);
+    cm = mix(cm, sandDug * photo, sandC);
     albedo = mix(albedo, cm, blasted);
     // clod relief in the lighting
     if (detail > 0.0) {
       let bx = gnoise(xz * 6.0 + vec2f(0.12, 0.0)) - gnoise(xz * 6.0 - vec2f(0.12, 0.0));
       let bz = gnoise(xz * 6.0 + vec2f(0.0, 0.12)) - gnoise(xz * 6.0 - vec2f(0.0, 0.12));
-      N = normalize(N + vec3f(bx, 0.0, bz) * 1.2 * blasted * detail);
+      N = normalize(N + vec3f(bx, 0.0, bz) * 1.2 * blasted * detail * (1.0 - 0.95 * sandC));
     }
   }
 
@@ -2535,7 +2634,7 @@ fn pebbles(xz: vec2f, cellSize: f32) -> f32 {
     let d = length(xz - s.xy) + (sn - 0.5) * s.z * 0.7;
     scorch = max(scorch, s.w * (1.0 - smoothstep(s.z * 0.2, s.z, d)));
   }
-  albedo *= 1.0 - 0.85 * scorch;
+  albedo *= 1.0 - mix(0.85, 0.4, sandC) * scorch;
   N = normalize(N + vec3f(relief.x, 0.0, relief.y) * N.y);
 
   // Arena border: hazard-striped band
@@ -2797,12 +2896,14 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   let bio = biome(xz);
   var gc = grassCoverB(xz, 1.0 - N.y, 4, sandAt(xz), bio);
   gc.y = min(1.0, gc.y + 0.5 * bio.a.w * smoothstep(0.02, 0.2, gc.x));
-  // Puddles: open water in the middle, reeds standing in the shallows and a lush ring on the bank
-  let wd = waterLevelAt(xz) - y;
+  // Puddles: open water in the middle, reeds standing in the shallows and a lush ring on the bank.
+  // Judged on the puddle as it was before any car: water pushed aside by the tires must not make reeds sprout
+  let y0 = baseHeight(xz);
+  let wd = waterBakedAt(xz) - y0;
   if (wd > 0.12) { return; }
   var bank = 0.0;
-  if (wd > -0.5 || waterLevelAt(xz + vec2f(1.8, 0.0)) > y - 0.05 || waterLevelAt(xz - vec2f(1.8, 0.0)) > y - 0.05
-      || waterLevelAt(xz + vec2f(0.0, 1.8)) > y - 0.05 || waterLevelAt(xz - vec2f(0.0, 1.8)) > y - 0.05) { bank = 1.0; }
+  if (wd > -0.5 || waterBakedAt(xz + vec2f(1.8, 0.0)) > y0 - 0.05 || waterBakedAt(xz - vec2f(1.8, 0.0)) > y0 - 0.05
+      || waterBakedAt(xz + vec2f(0.0, 1.8)) > y0 - 0.05 || waterBakedAt(xz - vec2f(0.0, 1.8)) > y0 - 0.05) { bank = 1.0; }
   bank *= smoothstep(ROAD_HW + 1.0, ROAD_HW + 3.0, abs(roadSD(xz)));   // not on the asphalt
   gc = max(gc, vec2f(0.85 * bank, 0.8 * bank));
   let reed = smoothstep(-0.03, 0.03, wd);                             // blade rooted under water

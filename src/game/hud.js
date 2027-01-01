@@ -34,7 +34,7 @@ function jumpLines(d, s, color, pts, turns, name) {
   if (turns > 0 && turns.toFixed(1) !== '1.0') lines.push(times(name || 'SPIN', turns));
   if (s.fire > 1) lines.push(times('FIRE', s.fire));
   if (s.animals) lines.push(times(count(s.animals, 'ANIMAL'), s.pet));
-  if (s.petals) lines.push(times(count(s.petals, 'PETAL'), s.petal));
+  if (s.petals) lines.push(times(count(s.petals, 'FLOWER'), s.petal));
   const bonus = Math.round(pts) - Math.round(d * (turns || 1) * s.k);      // time in the air, clean trick, smooth landing
   if (bonus > 0) lines.push(row('BONUS', '+', places(bonus, 3)));
   lines.push(total(pts));
